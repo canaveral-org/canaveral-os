@@ -4,14 +4,15 @@
 //   core      in the core image
 //   network   the driver pack for less common wired networks
 //   wifi      the driver pack for Wi-Fi
-//   storage   the driver pack for disks that never hold the system
+//   storage   the driver pack for storage networks and tape
 //   excluded  in none of them, with the reason
 //
 // A module that a core or pack module depends on always comes along, whatever
 // its own group is. A module without a rule fails the build.
 //
 // A pack lies on the system disk. Everything needed to find and mount that
-// disk therefore belongs in the core image, however rare the controller is.
+// disk therefore belongs in the core image: every controller of a disk inside
+// the machine, however rare it is.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -21,11 +22,12 @@ const rules = [
   [/^(?:drivers\/net\/wireless|net\/(?:wireless|mac80211|rfkill)|drivers\/bcma|drivers\/ssb)\//, 'wifi', 'Wi-Fi adapters and the wireless stack'],
 
   // The system disk.
-  [/^drivers\/(?:ata\/(?:libata|libahci|ahci|libahci_platform|ahci_platform|ata_piix|ata_generic)|nvme\/host\/(?:nvme|nvme-core)|pci\/controller\/(?:vmd|pci-hyperv(?:-intf)?))$/, 'boot', 'SATA and NVMe system disks'],
+  [/^drivers\/(?:ata\/pata_pcmcia|scsi\/pcmcia\/.+)$/, 'excluded', 'Laptop card slots'],
+  [/^drivers\/(?:ata\/.+|nvme\/host\/(?:nvme|nvme-core|nvme-apple)|pci\/controller\/(?:vmd|pci-hyperv(?:-intf)?))$/, 'boot', 'IDE, SATA and NVMe system disks'],
   [/^drivers\/(?:mmc\/(?:core\/mmc_(?:core|block)|host\/(?:cqhci|sdhci(?:-.+)?|sdhci_.+|bcm2835|dw_mmc.*|rtsx_pci_sdmmc))|misc\/cardreader\/rtsx_pci|ufs\/.+)$/, 'boot', 'eMMC, SD and UFS system disks'],
-  [/^drivers\/(?:scsi\/(?:scsi_mod|scsi_common|sd_mod|aacraid\/aacraid|arcmsr\/arcmsr|hisi_sas\/.+|hpsa|megaraid\/megaraid_sas|mpi3mr\/mpi3mr|mpt3sas\/mpt3sas|pm8001\/pm80xx|smartpqi\/smartpqi))$/, 'boot', 'Server disk controllers that can hold the system disk'],
-  [/^drivers\/(?:block\/(?:virtio_blk|xen-blkfront)|scsi\/(?:virtio_scsi|vmw_pvscsi|hv_storvsc)|hv\/hv_(?:vmbus|utils)|virtio\/virtio(?:_ring|_mmio|_pci(?:_modern_dev|_legacy_dev)?)?|char\/hw_random\/virtio-rng)$/, 'boot', 'System disks and buses of virtual machines'],
-  [/^drivers\/usb\/(?:storage\/(?:usb-storage|uas)|common\/.+|core\/usbcore|host\/(?:[eo]hci-(?:hcd|pci|platform)|xhci-(?:hcd|pci|pci-renesas|plat-hcd))|dwc3\/dwc3(?:-pci)?)$/, 'boot', 'USB install media, disks, keyboards and network adapters'],
+  [/^drivers\/(?:scsi\/(?:scsi_mod|scsi_common|sd_mod|3w-(?:9xxx|sas|xxxx)|BusLogic|a100u2w|aacraid\/.+|advansys|aic7xxx\/.+|aic94xx\/.+|am53c974|arcmsr\/.+|atp870u|dc395x|dmx3191d|esas2r\/.+|esp_scsi|hisi_sas\/.+|hpsa|hptiop|initio|ipr|ips|isci\/.+|megaraid(?:\/.+)?|mpi3mr\/.+|mpt3sas\/.+|mvsas\/.+|mvumi|myr[bs]|pm8001\/.+|pmcraid|qla1280|smartpqi\/.+|stex|sym53c8xx_2\/.+|wd719x)|message\/fusion\/(?:mptbase|mptscsih|mptspi|mptsas))$/, 'boot', 'Disk controllers and RAID cards that can hold the system disk'],
+  [/^drivers\/(?:block\/(?:virtio_blk|xen-blkfront)|scsi\/(?:virtio_scsi|vmw_pvscsi|hv_storvsc|xen-scsifront)|hv\/hv_(?:vmbus|utils)|virtio\/virtio(?:_ring|_mmio|_pci(?:_modern_dev|_legacy_dev)?)?|char\/hw_random\/virtio-rng)$/, 'boot', 'System disks and buses of virtual machines'],
+  [/^drivers\/usb\/(?:storage\/(?:usb-storage|uas)|common\/.+|core\/usbcore|host\/(?:[eoux]hci-.+|fsl-mph-dr-of)|dwc3\/dwc3(?:-pci)?)$/, 'boot', 'USB install media, disks, keyboards and network adapters'],
   [/^fs\/erofs\/erofs$/, 'boot', 'The system partitions'],
   [/^fs\/(?:ext4\/ext4|jbd2\/jbd2|mbcache|overlayfs\/overlay)$/, 'core', 'The state partition and extension images'],
   [/^fs\/autofs\/autofs4$/, 'core', 'Mount the EFI system partition when it is used'],
@@ -55,7 +57,7 @@ const rules = [
   [/^(?:drivers\/net\/(?:can|hamradio|ieee802154|arcnet|fddi|hippi|plip|slip|wan)|net\/(?:can|ieee802154|mac802154|6lowpan|ax25|netrom|rose|appletalk|lapb|x25|phonet))\//, 'excluded', 'Fieldbus, radio and retired links do not carry a node network'],
   [/^drivers\/net\/(?:wwan|ppp|dsa|netdevsim|ipa|xen-netback)\//, 'excluded', 'Mobile, dial-up and switch hardware is not a node network'],
   [/^drivers\/net\//, 'network', 'Less common wired network ports and link drivers'],
-  [/^drivers\/(?:ata|nvme|scsi|message|nvdimm|dax|cxl|infiniband|ptp|pps|dca|mmc|cdrom)\//, 'storage', 'Disks and storage networks beside the system disk'],
+  [/^drivers\/(?:ata|nvme|scsi|message|nvdimm|dax|cxl|infiniband|ptp|pps|dca|mmc|cdrom)\//, 'storage', 'Storage networks, tape and optical drives'],
   [/^drivers\/(?:md|block|target)\//, 'storage', 'Software RAID, replicated and network block devices'],
 
   // The rest is not a network, Wi-Fi or disk driver of a node.

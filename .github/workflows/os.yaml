@@ -44,7 +44,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     container:
-      image: debian:trixie-slim
+      # trixie-20261218-slim. Its packages must not be newer than the snapshot,
+      # which cannot replace them with the matching older ones.
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
       options: --privileged -v /dev:/dev
     env:
       CANAVERAL_OS_WORK: /work
@@ -56,21 +58,16 @@ jobs:
           persist-credentials: false
       - name: Install the build tools from the snapshot of the image
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null
           rm /etc/apt/sources.list.d/*
-          cp mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources /etc/apt/sources.list.d/
+          # The container has no certificate authorities yet. apt checks the
+          # signatures of the archives either way.
+          sed 's/https:/http:/' mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources > /etc/apt/sources.list.d/snapshot.sources
           echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/90-snapshot
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends --allow-downgrades \
-            mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
             dosfstools mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
             debian-archive-keyring python3 uidmap ipxe-qemu ${{ matrix.qemu }} >/dev/null
-      - name: Keep downloaded packages between runs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /work/cache/packages
-          key: packages-${{ matrix.arch }}-${{ hashFiles('mkosi.sandbox/**', 'mkosi.conf', 'mkosi.conf.d/**') }}
       - name: Build release 1, and check its size and contents
         run: sh lab/build.sh 1 --measure
       - name: Build release 2, and release 3 that fails its health check

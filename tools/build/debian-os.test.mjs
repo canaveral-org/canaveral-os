@@ -624,6 +624,7 @@ function checkedBuildFixture(t, { nativeZstd = true, withDaemon = false } = {}) 
     ...runInventoryHook,
     'cp "$FIXTURE/slot.raw" "$out/canaveral_2.root-$arch.raw"',
     'cp "$FIXTURE/boot.efi" "$out/canaveral_2.efi"',
+    'for pack in network storage wifi; do echo pack > "$out/canaveral-${pack}_2.raw"; done',
   ].join('\n'), 0o755);
   write('bin/fsck.erofs', '#!/bin/sh\ncp -R "$FIXTURE/tree" "${1#--extract=}"\n', 0o755);
   const nodeOptions = nativeZstd ? '' :
@@ -811,6 +812,7 @@ function splitArtifacts(write, ...steps) {
     ...steps,
     'ln "${0%/*}/slot.raw" "$out/canaveral_$v.root-$arch.raw"',
     'cp "${0%/*}/$arch.efi" "$out/canaveral_$v.efi"',
+    'for pack in network storage wifi; do echo pack > "$out/canaveral-${pack}_$v.raw"; done',
   ].join('\n'), 0o755);
   return { slot, boot };
 }
@@ -928,7 +930,7 @@ test('ordinary disk builds refuse content without a reason before replacing a go
   const disk = 'kernel/drivers/nvme/host/nvme.ko.xz';
   const index = write('bin/core-tree/usr/lib/modules/6.12/modules.dep', `${wifi}:\n${disk}:\n`);
   const module = write('bin/core-tree/usr/lib/modules/6.12/' + wifi, 'driver');
-  refuses(/Not a core driver: kernel\/drivers\/net\/wireless[^]*Missing core driver: kernel\/drivers\/nvme/);
+  refuses(/Not a core driver: kernel\/drivers\/net\/wireless[^]*Missing core driver: kernel\/drivers\/nvme[^]*Missing driver in early boot: kernel\/drivers\/nvme/);
   rmSync(module);
   writeFileSync(index, '');
   writeFileSync(boot, bootFile(0xaa64, cpio([['init', Buffer.from('init')], ['usr/bin/bash', Buffer.from('shell')]])));
@@ -938,6 +940,8 @@ test('ordinary disk builds refuse content without a reason before replacing a go
   const mkosi = join(dir, 'bin/mkosi');
   writeFileSync(mkosi, readFileSync(mkosi, 'utf8') + '\nmkdir -p "$out"; : > "$out/canaveral-wifi_$v.raw"; truncate -s 95000001 "$out/canaveral-wifi_$v.raw"\n');
   refuses(/Driver pack wifi is 95000001 bytes, above its 95000000-byte limit/);
+  writeFileSync(mkosi, readFileSync(mkosi, 'utf8') + 'rm "$out/canaveral-wifi_$v.raw"\n');
+  refuses(/Missing driver pack: wifi/);
 });
 
 test('every Debian package comes from one dated snapshot, with security updates', () => {

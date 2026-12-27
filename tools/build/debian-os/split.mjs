@@ -93,6 +93,8 @@ const initrd = join(work, 'initrd');
 const staged = rootEntries(root);
 for (const path of earlyFiles(root, staged).keys()) copy(path, initrd);
 for (const module of plan.boot) copy(tree + module, initrd);
+const bootFirmware = selectFirmware(root, staged, release, plan.boot);
+for (const path of bootFirmware.files) copy(path, initrd, bootFirmware.copies.get(path));
 for (const name of ['modules.builtin', 'modules.builtin.modinfo', 'modules.order']) copy(tree + name, initrd);
 run('depmod', '-b', initrd, release);
 for (const directory of ['dev', 'proc', 'run', 'sys', 'sysroot', 'tmp', 'var']) mkdirSync(join(initrd, directory));

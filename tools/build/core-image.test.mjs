@@ -121,10 +121,11 @@ test('early boot has no shell and accepts no path without a reason', t => {
   const early = [...earlyFiles(root, entries()).keys()];
   assert.deepEqual(early.sort(), ['/usr/bin/systemctl', '/usr/lib/systemd/system/initrd-switch-root.service', '/usr/lib/systemd/systemd']);
   const module = 'kernel/drivers/nvme/host/nvme.ko.xz';
-  const paths = ['usr', 'usr/lib', 'usr/lib/systemd', 'usr/lib/systemd/systemd', 'sysroot', `usr/lib/modules/6.12/${module}`,
+  write('/usr/lib/firmware/ql1280_fw.bin', 'firmware');
+  const paths = ['usr/lib/firmware', 'usr/lib/firmware/ql1280_fw.bin', 'usr/lib/firmware/other.bin', 'usr', 'usr/lib', 'usr/lib/systemd', 'usr/lib/systemd/systemd', 'sysroot', `usr/lib/modules/6.12/${module}`,
     'usr/lib/modules/6.12/kernel/fs/xfs/xfs.ko.xz', 'usr/bin/bash'];
   assert.deepEqual(unexpectedEarlyPaths(root, entries(), '6.12', new Set([module]), paths),
-    ['/usr/lib/modules/6.12/kernel/fs/xfs/xfs.ko.xz', '/usr/bin/bash']);
+    ['/usr/lib/firmware/other.bin', '/usr/lib/modules/6.12/kernel/fs/xfs/xfs.ko.xz', '/usr/bin/bash']);
 });
 
 const drivers = {
@@ -151,6 +152,14 @@ test('puts every driver in the core image, a pack or neither, with what it loads
   assert.deepEqual([...plan.packs.get('wifi')], [drivers.wifi]);
   assert.equal(plan.excluded, 2);
   assert.ok(driverGroup(drivers.sound).reason);
+});
+
+test('early boot has every controller of a disk inside the machine', () => {
+  const group = path => driverGroup(`kernel/drivers/${path}.ko.xz`).group;
+  for (const path of ['ata/ahci', 'ata/sata_sil24', 'ata/pata_atiixp', 'nvme/host/nvme', 'scsi/megaraid/megaraid_sas', 'scsi/isci/isci',
+    'scsi/mvsas/mvsas', 'scsi/sym53c8xx_2/sym53c8xx', 'message/fusion/mptspi', 'scsi/ipr', 'usb/host/uhci-hcd', 'usb/host/xhci-pci',
+    'mmc/host/sdhci-iproc', 'block/virtio_blk']) assert.equal(group(path), 'boot', path);
+  for (const path of ['nvme/host/nvme-tcp', 'scsi/iscsi_tcp', 'scsi/qla2xxx/qla2xxx', 'scsi/st', 'md/raid1']) assert.equal(group(path), 'storage', path);
 });
 
 test('follows a soft dependency by alias and refuses a driver without a rule', t => {

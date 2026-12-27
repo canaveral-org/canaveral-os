@@ -29,6 +29,7 @@ try {
     ...entries.filter(({ path, type }) => type !== 'directory' && !kept.has(path)).map(({ path }) => `No reason to ship: ${path}`),
     ...modules.filter(module => !plan.core.has(module)).map(module => `Not a core driver: ${module}`),
     ...[...plan.core].filter(module => !modules.includes(module)).map(module => `Missing core driver: ${module}`),
+    ...[...plan.boot].filter(module => !early.includes(`${tree.slice(1)}${module}`)).map(module => `Missing driver in early boot: ${module}`),
     ...unexpectedEarlyPaths(root, entries, release, plan.boot, early).map(path => `No reason to ship in early boot: ${path}`),
   ];
   if (problems.length) throw new Error(`${problems.slice(0, 50).join('\n')}\n${problems.length} problems`);
