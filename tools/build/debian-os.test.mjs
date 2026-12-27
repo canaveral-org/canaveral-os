@@ -1269,6 +1269,34 @@ test('default Ethernet DHCPv4 identity survives a transient machine ID', () => {
   assert.match(sections.find(s => s.startsWith('[DHCPv4]')) ?? '', /^ClientIdentifier=mac$/m);
 });
 
+test('a missing driver pack stops only a release that is still on trial', t => {
+  const { dir, write } = fixture(t);
+  write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
+    .replaceAll('/var/lib/extensions', './extensions')
+    .replaceAll('/usr/lib/extension-release.d', './active')
+    .replaceAll('/usr/lib/systemd/systemd-bless-boot', './bless-boot')
+    .replaceAll('>/dev/console', '>&1'));
+  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac\n', 0o755);
+  write('bless-boot', '#!/bin/sh\necho "$TRIAL"\n', 0o755);
+  const boot = trial => {
+    const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
+      env: { PATH: dir + ':' + process.env.PATH, TRIAL: trial } });
+    return [status, stdout];
+  };
+  const ok = 'canaveral-health: OK release 2\n';
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  // Other add-ons have their own versions.
+  write('extensions/canaveral-containerd_2.1.raw');
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  write('extensions/canaveral-network_1.raw');
+  assert.deepEqual(boot('indeterminate'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
+  assert.deepEqual(boot('good'), [0, 'canaveral-health: warning: driver pack network is not active\n' + ok]);
+  write('extensions/canaveral-network_2.raw');
+  write('active/extension-release.canaveral-network_2');
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
+});
+
 test('the core probe checks the installed role before blessing a boot', t => {
   const { dir, write } = fixture(t);
   const probe = readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')

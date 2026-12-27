@@ -12,13 +12,19 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
 [ -e /usr/lib/canaveral-os/break-health ] && fail "release $IMAGE_VERSION was built to fail its probe"
 
-# A machine keeps the driver packs it was installed with. Without them this
-# release may lack its disks or its network at the next start.
-for pack in /var/lib/extensions/canaveral-*_*.raw; do
-  [ -e "$pack" ] || continue
-  pack=${pack##*/}
-  pack=${pack%_*}
-  [ -e "/usr/lib/extension-release.d/extension-release.${pack}_$IMAGE_VERSION" ] || fail "$pack is not active"
+# A machine keeps the driver packs it was installed with. A new release that
+# cannot use them may lack its network, so it falls back. A release that already
+# worked has nothing to fall back to and stays up.
+for name in network storage wifi; do
+  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
+    [ -e "$pack" ] || continue
+    [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
+    if [ "$(/usr/lib/systemd/systemd-bless-boot status 2>/dev/null)" = indeterminate ]; then
+      fail "driver pack $name is not active"
+    fi
+    echo "canaveral-health: warning: driver pack $name is not active" >/dev/console
+    break
+  done
 done
 
 # Match the role canaverald starts from its system state. An enrolled host

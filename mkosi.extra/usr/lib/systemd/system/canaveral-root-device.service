@@ -9,7 +9,7 @@ Before=systemd-sysext.service sysinit.target shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -ec 'ln -sfn "$$(findmnt -n -o SOURCE /)" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
+ExecStart=/bin/sh -ec 'ln -sfn "/dev/block/$$(findmnt -n -o MAJ:MIN /)" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
 
 [Install]
 WantedBy=sysinit.target

@@ -44,7 +44,13 @@ run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "ca
 
 step "2. install the network driver pack"
 publish 1
-run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:8080/canaveral-network_1.raw /var/lib/extensions/canaveral-network_1.raw && systemctl restart systemd-sysext.service canaveral-driver-packs.service && systemctl restart systemd-networkd-wait-online.service" ||
+run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:8080/canaveral-network_1.raw /var/lib/extensions/canaveral-network_1.raw" ||
+  die "cannot download the driver pack"
+# An update that systemd starts looks for new packs first. This one gets no
+# further than that, because the lab does not sign its releases.
+run "[ ! -e /run/sysupdate.d ] && systemctl start systemd-sysupdate.service; while systemctl -q is-active systemd-sysupdate.service; do sleep 1; done; ls /run/sysupdate.d/driver-network.feature.d/installed.conf" >/dev/null ||
+  die "an update does not look for new packs"
+run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && systemctl restart systemd-networkd-wait-online.service" ||
   die "cannot install the driver pack"
 adapters=2
 check_lease
@@ -109,5 +115,14 @@ boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=c
 [ "$boots" -eq 3 ] || die "expected 3 boots of the damaged release, saw $boots"
 printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
 echo "ok: fell back to release 2 from early boot"
+
+step "6. restart with a damaged driver pack"
+run "touch /var/lib/extensions/canaveral-wifi_9.raw && sync" >/dev/null || die "cannot write a pack"
+reboot_node; off=$reboot_off
+booted 2 "$off"
+log=$(node_log "$node" "$off")
+printf '%s\n' "$log" | grep -a -q "canaveral-health: warning: driver pack wifi is not active" || die "nothing reported the damaged pack"
+[ "$(printf '%s\n' "$log" | grep -a -c "Kernel command line: ")" = 1 ] || die "the working release restarted"
+echo "ok: a release that already worked stays up"
 
 step "PASS"
