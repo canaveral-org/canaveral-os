@@ -1082,12 +1082,12 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.equal(args[args.indexOf('-cpu') + 1], guest === cpu ? 'host' : 'max');
       assert.equal(args[args.indexOf('-machine') + 1], guest === 'x86_64' ? 'q35' : 'virt');
       assert.ok(args.includes('if=none,id=system,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
-      assert.ok(args.includes('scsi-hd,drive=system'));
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
-      assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev', '-device'].includes(a)), ['-netdev', '-device']);
+      assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
+      assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
+        ['virtio-scsi-pci', 'scsi-hd,drive=system', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
-      assert.equal(args[args.lastIndexOf('-device') + 1], 'virtio-net-pci,netdev=lan,mac=' + mac);
       assert.equal(start(node).stdout, result.stdout);
     }
     const other = start('trial');
