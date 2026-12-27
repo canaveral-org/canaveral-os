@@ -44,6 +44,9 @@ boot_console() {
   booted_end=$(( $(date +%s) + 120 ))
   until run "stty -echo" 10 >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$booted_end" ] || die "no shell on release $1"
+    # A line that arrived in part can leave the shell waiting for a closing
+    # quote. Ctrl-C ends that, and there is nothing else to interrupt yet.
+    node_send "$node" "$(printf '\003')"
     sleep 3
   done
 }
