@@ -7,7 +7,7 @@ changed=$(git diff --name-only --no-renames "$1" HEAD)
 image=false
 for path in $changed; do
   case $path in
-    README.md|LICENSE*|.gitignore|*.test.mjs|tools/ci/pr-description.mjs|.github/workflows/pr-description.yaml) ;;
+    README.md|LICENSE*|.gitignore|*.test.mjs|tools/ci/pr-description.mjs|tools/ci/snapshot-age.mjs|.github/workflows/package-age.yaml|.github/workflows/pr-description.yaml) ;;
     *) image=true ;;
   esac
 done

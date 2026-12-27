@@ -24,6 +24,8 @@ jobs:
           node-version: '24.22.3'
       - name: Check shell and JavaScript syntax
         run: sh tools/ci/check-syntax.sh
+      - name: Check the age of the pinned Debian packages
+        run: node tools/ci/snapshot-age.mjs
       - name: Find out whether the change can affect an image
         id: scope
         run: sh tools/ci/image-scope.sh HEAD^1 >> "$GITHUB_OUTPUT"
