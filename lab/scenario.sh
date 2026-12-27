@@ -123,6 +123,8 @@ booted 2 "$off"
 log=$(node_log "$node" "$off")
 printf '%s\n' "$log" | grep -a -q "canaveral-health: warning: driver pack wifi is not active" || die "nothing reported the damaged pack"
 [ "$(printf '%s\n' "$log" | grep -a -c "Kernel command line: ")" = 1 ] || die "the working release restarted"
+run "systemctl --no-pager -l status systemd-sysext" >/dev/null || true
+printf '%s\n' "$run_out" | grep -a -q "canaveral-wifi_9" || die "systemd-sysext does not name the damaged pack"
 echo "ok: a release that already worked stays up"
 
 step "PASS"

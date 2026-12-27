@@ -1081,12 +1081,13 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.equal(args[args.indexOf('-accel') + 1], guest === cpu ? 'kvm' : 'tcg,thread=multi');
       assert.equal(args[args.indexOf('-cpu') + 1], guest === cpu ? 'host' : 'max');
       assert.equal(args[args.indexOf('-machine') + 1], guest === 'x86_64' ? 'q35' : 'virt');
-      assert.ok(args.includes('if=virtio,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
+      assert.ok(args.includes('if=none,id=system,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
+      assert.ok(args.includes('scsi-hd,drive=system'));
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev', '-device'].includes(a)), ['-netdev', '-device']);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
-      assert.equal(args[args.indexOf('-device') + 1], 'virtio-net-pci,netdev=lan,mac=' + mac);
+      assert.equal(args[args.lastIndexOf('-device') + 1], 'virtio-net-pci,netdev=lan,mac=' + mac);
       assert.equal(start(node).stdout, result.stdout);
     }
     const other = start('trial');
@@ -1295,7 +1296,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   assert.deepEqual(boot('indeterminate'), [0, ok]);
   write('extensions/canaveral-network_1.raw');
   assert.deepEqual(boot('indeterminate'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
-  assert.deepEqual(boot('good'), [0, 'canaveral-health: warning: driver pack network is not active\n' + ok]);
+  assert.deepEqual(boot('good'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('indeterminate'), [0, ok]);

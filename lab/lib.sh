@@ -66,7 +66,8 @@ node_install() {
 }
 
 # Boot node NAME under QEMU with the serial console on a Unix socket
-# (commands) and a log file (output).
+# (commands) and a log file (output). The system disk is a SCSI disk, which
+# Linux names and numbers like the SATA, SAS and USB disks of real machines.
 node_start() {
   _n=$1
   shift
@@ -91,7 +92,8 @@ node_boot() {
   "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 \
     -drive "if=pflash,format=raw,readonly=on,file=$lab_code" \
     -drive if=pflash,format=raw,file="$_d/vars.fd" \
-    -drive "if=virtio,format=raw,file=$_d/disk.raw" "$@" \
+    -device virtio-scsi-pci -device scsi-hd,drive=system \
+    -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
     -serial chardev:s0 -display none -monitor none \
     -daemonize -pidfile "$_d/qemu.pid"
