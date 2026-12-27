@@ -1,0 +1,199 @@
+// Which files of the staged Debian system the core image keeps, and why.
+//
+// Debian packages bring far more than a node uses. Only a file that matches a
+// rule below stays, together with the libraries that the kept programs load.
+// Every rule names the need it serves:
+//
+//   start             start the machine
+//   network           reach the network
+//   run               run Canaveral
+//   update            update itself
+//   install-runtimes  install runtime and driver add-ons
+//
+// The finished image is checked against the same rules, so a file or program
+// that nobody gave a reason fails the build.
+import { readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { isElf, readElf } from './elf.mjs';
+
+const any = (...names) => names.join('|');
+const program = (...names) => new RegExp(`^/usr/s?bin/(?:${any(...names)})$`);
+const service = (...names) => new RegExp(`^/usr/lib/systemd/(?:${any(...names)})$`);
+
+const rules = [
+  // The system layout.
+  [/^\/(?:bin|sbin|lib|lib64|init)$/, 'start', 'Standard locations of programs and libraries'],
+  [/^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/ld\.so\.conf\.d\//, 'start', 'Release name and library locations'],
+  [/^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu)?\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/, 'start', 'Dynamic loader, and the unwinder that the C library loads by name'],
+  [/^\/etc\/(?:passwd|group|shadow|gshadow|nsswitch\.conf|host\.conf|machine-id|fstab|mtab)$/, 'start', 'System accounts, name lookups and mounts'],
+  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-core|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
+  [/^\/usr\/lib\/sysctl\.d\//, 'start', 'Kernel settings'],
+
+  // Service management and logs.
+  [service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-remount-fs', 'systemd-sysctl',
+    'systemd-random-seed', 'systemd-fsck', 'systemd-update-done', 'systemd-sulogin-shell', 'systemd-sysroot-fstab-check'), 'start', 'Service manager, mounts and logs'],
+  [service('systemd-logind'), 'start', 'Clean shutdown from the power button'],
+  [service('systemd-modules-load', 'systemd-udevd'), 'start', 'Load drivers for the hardware that is present'],
+  [/^\/usr\/lib\/systemd\/system-generators\/systemd-(?:fstab|getty|run|debug)-generator$/, 'start', 'Mounts from fstab and services from the kernel command line'],
+  [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
+  [/^\/usr\/lib\/systemd\/system\//, 'start', 'Services of the kept programs'],
+  [program('systemctl', 'journalctl', 'systemd-tmpfiles', 'systemd-sysusers', 'systemd-machine-id-setup'), 'start', 'Service control, logs and first-boot setup'],
+  [program('mount', 'umount', 'losetup', 'fsck', 'sulogin'), 'start', 'Mount and check file systems'],
+  [program('dbus-daemon'), 'run', 'System bus between the service manager and Canaveral'],
+  [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1)\.[a-z]+)$/, 'run', 'System bus access rules'],
+
+  // Drivers.
+  [program('udevadm', 'kmod', 'modprobe', 'lsmod'), 'start', 'Find hardware and load its drivers'],
+  [/^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//, 'start', 'Driver settings'],
+  [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|persistent-storage|serial|infiniband)|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, and load their drivers'],
+  [/^\/usr\/lib\/modules\/[^/]+\/modules\.(?:builtin(?:\.bin|\.modinfo|\.alias\.bin)?|dep(?:\.bin)?|alias(?:\.bin)?|symbols\.bin|softdep|devname|order)$/, 'start', 'Driver index, also for the driver packs'],
+  // Which drivers and firmware may stay is decided in drivers.mjs.
+  [/^\/usr\/lib\/modules\/[^/]+\/kernel\/.+\.ko(?:\.xz)?$/, 'start', 'Core drivers'],
+  [/^\/usr\/lib\/firmware\//, 'start', 'Firmware of the core drivers'],
+
+  // Network.
+  [service('systemd-networkd', 'systemd-networkd-wait-online', 'systemd-network-generator'), 'network', 'Network setup'],
+  [program('networkctl'), 'network', 'Network setup'],
+  [/^\/usr\/lib\/systemd\/network\/(?:80-canaveral-dhcp\.network|(?:73-usb-net-by-mac|99-default)\.link)$/, 'network', 'Automatic addresses and stable port names'],
+
+  // Canaveral.
+  [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
+  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Decides whether a new release works'],
+  [service('systemd-resolved'), 'run', 'DNS servers of the network'],
+  [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
+  [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
+  [program('systemd-run'), 'run', 'Runs a command as the daemon does, for the health check'],
+
+  // Updates and add-ons.
+  [service('systemd-sysupdate', 'systemd-pull'), 'update', 'Download and install a release'],
+  [/^\/usr\/lib\/sysupdate\.d\//, 'update', 'Where releases come from and go to'],
+  [/^\/usr\/lib\/systemd\/(?:systemd-bless-boot|system-generators\/systemd-bless-boot-generator)$/, 'update', 'Mark a release as working after its health check'],
+  [program('bootctl'), 'update', 'Keep the boot loader current'],
+  [/^\/usr\/lib\/systemd\/boot\/efi\/systemd-boot[a-z0-9]+\.efi$/, 'update', 'Keep the boot loader current'],
+  [program('systemd-sysext'), 'install-runtimes', 'Activate runtime and driver add-ons'],
+
+  // The health check is a shell script, and the lab types commands on the
+  // serial console. A product image drops the console.
+  [program('sh', 'dash', 'bash', 'findmnt', 'grep', 'sed', 'seq', 'sleep', 'cat', 'ls'), 'update', 'Health check of a new release, and the lab console'],
+  [program('cp', 'cut', 'date', 'dd', 'df', 'env', 'head', 'id', 'ln', 'mkdir', 'mv', 'rm', 'sha256sum', 'sort', 'stat', 'stty', 'sync', 'tail', 'touch', 'tr', 'uname', 'wc'), 'update', 'Lab console, to prove updates and rollback'],
+
+  [/^\/usr\/share\/(?:doc\/[^/]+(?:\/copyright)?|common-licenses\/[^/]+)$/, 'start', 'License texts of the shipped packages'],
+];
+
+// Services that would only fail or do nothing without the files left out.
+const unusedServices = /^\/(?:usr\/lib|etc)\/systemd\/system\/(?:[^/]+\.(?:wants|requires)\/)?(?:systemd-(?:journal-catalog-update|pcr[a-z-]*|tpm2-[a-z-]+|confext|hibernate[a-z-]*|suspend[a-z-]*|hybrid-sleep|ask-password-[a-z]+|initctl|journald-varlink)|getty@|console-getty|container-getty@|user(?:-runtime-dir)?@|capsule@|debug-shell|rc-local|initrd-[a-z-]+)[^/]*(?:\/|$)/;
+
+const unitFile = /^\/(?:usr\/lib|etc)\/systemd\/system\//;
+// The lab overrides the program of this one.
+const labConsole = /\/serial-getty@\.service$/;
+const outside = /^\/(?:dev|proc|run|sys|var)(?:\/|$)/;
+
+const merged = path => path.replace(/^\/(bin|sbin|lib|lib64)\//, '/usr/$1/');
+
+// Returns a map from each kept path to { need, reason }.
+export const coreFiles = (root, entries) => select(root, entries, rules, path => !unusedServices.test(path));
+
+function select(root, entries, rules, wanted) {
+  const files = new Map(entries.filter(({ type }) => type !== 'directory').map(entry => [entry.path, entry]));
+  const directories = new Set(entries.filter(({ type }) => type === 'directory').map(({ path }) => path));
+  const kept = new Map();
+  for (const path of files.keys()) {
+    const rule = rules.find(([pattern]) => pattern.test(path));
+    if (rule && wanted(path)) kept.set(path, { need: rule[1], reason: rule[2] });
+  }
+
+  // Follow each kept program to its libraries, and each link to its file.
+  const host = path => join(root, path.slice(1));
+  const libraryDirectories = [...directories].filter(path =>
+    /^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu(?:\/systemd)?)?$/.test(path));
+  const library = name => libraryDirectories.map(directory => `${directory}/${name}`).find(path => files.has(path));
+  const target = path => merged(posix.resolve(posix.dirname(path), files.get(path).target));
+  const missing = new Set();
+  for (const [path, why] of kept) {
+    const entry = files.get(path);
+    const add = found => { if (!kept.has(found)) kept.set(found, why); };
+    if (entry.type === 'symlink') {
+      // Unit links are judged below, once it is known which services stay.
+      if (!unitFile.test(path) && files.has(target(path))) add(target(path));
+      continue;
+    }
+    if (path.endsWith('.efi') || /\/(?:modules|firmware|doc)\//.test(path)) continue;
+    if (isElf(host(path))) {
+      const { needed, optional } = readElf(host(path));
+      for (const name of needed) {
+        const found = library(name);
+        if (found) add(found);
+        else missing.add(`${path} needs ${name}`);
+      }
+      for (const { soname, priority } of optional) {
+        const found = priority !== 'suggested' && soname.map(library).find(Boolean);
+        if (found) add(found);
+      }
+    } else if (entry.executable) {
+      const interpreter = /^#!\s*(\/\S+)/.exec(readFileSync(host(path), 'latin1').slice(0, 256))?.[1];
+      if (interpreter && !kept.has(merged(interpreter))) missing.add(`${path} needs ${interpreter}`);
+    }
+  }
+  if (missing.size) throw new Error(`Missing from the core image:\n${[...missing].join('\n')}`);
+
+  // Drop services whose program is gone, then whatever pointed at them.
+  const programs = path => [...readFileSync(host(path), 'utf8').matchAll(/^Exec(?:Start|StartPre)=[-@:+!|]*(\S+)/gm)].map(match => match[1]);
+  const present = name => (name.startsWith('/') ? [merged(name)] : [`/usr/bin/${name}`, `/usr/sbin/${name}`])
+    .some(path => kept.has(path) || kept.has(path.replace('/usr/sbin/', '/usr/bin/')));
+  for (const path of [...kept.keys()]) {
+    if (unitFile.test(path) && files.get(path).type === 'file' && !labConsole.test(path) &&
+        !programs(path).every(present)) kept.delete(path);
+  }
+  const units = '/usr/lib/systemd/system/';
+  for (let before = -1; before !== kept.size;) {
+    before = kept.size;
+    for (const path of [...kept.keys()]) {
+      if (files.get(path).type === 'symlink') {
+        const to = target(path);
+        if (!kept.has(to) && !directories.has(to) && !outside.test(to)) kept.delete(path);
+      } else if (path.startsWith(units)) {
+        const name = path.slice(units.length);
+        const activated = /^([^/]+)\.(?:socket|timer|path)$/.exec(name)?.[1];
+        const extended = /^([^/]+)\.d\//.exec(name)?.[1];
+        const service = readActivated(path, activated);
+        if ((service && files.has(units + service) && !kept.has(units + service)) ||
+            (extended && files.has(units + extended) && !kept.has(units + extended))) kept.delete(path);
+      }
+    }
+  }
+  return kept;
+
+  function readActivated(path, name) {
+    if (!name) return undefined;
+    return /^(?:Service|Unit)=(\S+)$/m.exec(readFileSync(host(path), 'utf8'))?.[1] ??
+      (files.has(`${units}${name}@.service`) ? `${name}@.service` : `${name}.service`);
+  }
+}
+
+// The part that finds and mounts the system partition. It runs from memory,
+// inside the boot file, and has no shell.
+const early = [
+  /^\/(?:bin|sbin|lib|lib64|init)$/,
+  /^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/(?:ld\.so\.conf\.d\/|(?:passwd|group|nsswitch\.conf)$)/,
+  /\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/,
+  service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-udevd', 'systemd-modules-load',
+    'systemd-sysroot-fstab-check', 'systemd-fsck', 'system-generators/systemd-fstab-generator'),
+  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck'),
+  /^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|persistent-storage)|80-drivers|99-systemd)\.rules|ata_id|scsi_id)$/,
+  /^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//,
+  /^\/usr\/lib\/tmpfiles\.d\/static-nodes-permissions\.conf$/,
+].map(pattern => [pattern, 'start', 'Find and mount the system partition']);
+const earlyServices = /^\/usr\/lib\/systemd\/system\/(?:[^/]+\.wants\/)?(?:initrd(?:-[a-z-]+)?\.(?:target|service)|initrd-udevadm-cleanup-db\.service|(?:basic|sysinit|sockets|timers|paths|slices|local-fs|local-fs-pre|swap|umount|shutdown|final|reboot|poweroff|halt|emergency)\.target|systemd-(?:udevd|udev-trigger|journald|tmpfiles-setup-dev|tmpfiles-setup-dev-early|modules-load|fsck@|fsck-root|reboot|poweroff|halt)\.service|systemd-(?:udevd-control|udevd-kernel|journald|journald-dev-log)\.socket|kmod-static-nodes\.service)$/;
+
+export const earlyFiles = (root, entries) =>
+  select(root, entries, [...early, [earlyServices, 'start', 'Services of early boot']], () => true);
+
+// Paths of early boot that nobody gave a reason. Its files are copies of the
+// core image, apart from the few that split.mjs writes.
+export function unexpectedEarlyPaths(root, entries, release, modules, paths) {
+  const allowed = new Set([...earlyFiles(root, entries).keys(), ...[...modules].map(module => `/usr/lib/modules/${release}/${module}`),
+    '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service']);
+  const parents = new Set([...allowed].flatMap(path => path.split('/').map((_, index, parts) => parts.slice(0, index).join('/'))));
+  return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !earlyServices.test(path) &&
+    !/^\/(?:dev|proc|run|sys|sysroot|tmp|var)$|^\/usr\/lib\/modules\/[^/]+\/modules\.[a-z.]+$/.test(path));
+}

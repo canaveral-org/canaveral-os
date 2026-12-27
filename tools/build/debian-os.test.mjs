@@ -30,7 +30,7 @@ function rootSlot() {
   return raw;
 }
 
-function bootFile(machine, initrd = Buffer.from('fixture')) {
+function bootFile(machine, initrd = bootInitrd) {
   const initrdRawBytes = Math.ceil(initrd.length / 256) * 256;
   const uki = Buffer.alloc(768 + initrdRawBytes);
   uki.write('MZ');
@@ -78,6 +78,15 @@ function initrdFrame(path, needsPadding) {
     if ((frame.length % 4 !== 0) === needsPadding) return frame;
   }
   throw new Error('Could not generate an initrd frame with the requested alignment');
+}
+
+// The least that the content check accepts: early boot and an empty driver
+// index. The fake fsck.erofs hands out this tree for any system partition.
+const bootInitrd = Buffer.from(cpio([['./init', Buffer.from('init')]]));
+function coreTree(write, tree = 'bin/core-tree') {
+  write(`${tree}/init`, 'init', 0o755);
+  write(`${tree}/usr/bin/systemctl`, 'fixture', 0o755);
+  for (const index of ['dep', 'softdep', 'alias']) write(`${tree}/usr/lib/modules/6.12/modules.${index}`);
 }
 
 function packageRecord(name, status = 'install ok installed') {
@@ -224,7 +233,7 @@ test('measures filesystem blocks and both UKI components on arm64 and amd64', t 
   const { write } = fixture(t);
   assert.deepEqual(measureErofs(write('slot.raw', rootSlot())), { slotBytes: 32768, filesystemBytes: 12288 });
   for (const [machine, architecture] of [[0xaa64, 'arm64'], [0x8664, 'amd64']]) {
-    assert.deepEqual(measureUki(write(architecture, bootFile(machine)), data => assert.equal(data.toString(), 'fixture')),
+    assert.deepEqual(measureUki(write(architecture, bootFile(machine, Buffer.from('fixture'))), data => assert.equal(data.toString(), 'fixture')),
       { architecture, bytes: 1024, kernelBytes: 13, initrdBytes: 7 });
   }
 });
@@ -591,8 +600,8 @@ const runInventoryHook = [
   '  echo kernel/fs/ext4/ext4.ko > "$root/usr/lib/modules/6.12/modules.builtin"',
   '  pkgarch=arm64; if [ "$arch" = x86-64 ]; then pkgarch=amd64; fi',
   '  printf "Package: systemd\\nStatus: install ok installed\\nArchitecture: %s\\nVersion: 1\\n" "$pkgarch" > "$root/var/lib/dpkg/status"',
-  '  printf "/usr/bin/service\\n/usr/bin/removed\\n" > "$root/var/lib/dpkg/info/systemd.list"',
-  '  touch "$root/usr/bin/service" "$root/usr/bin/removed"',
+  '  printf "/usr/bin/systemctl\\n/usr/bin/removed\\n" > "$root/var/lib/dpkg/info/systemd.list"',
+  '  touch "$root/usr/bin/systemctl" "$root/usr/bin/removed"',
   '  if [ -f fail-inventory ]; then rm "$root/var/lib/dpkg/status"; fi',
   '  SRCDIR="$PWD" BUILDROOT="$root" OUTPUTDIR="$out" "$hook" final',
   '  rm -r "$root"',
@@ -607,7 +616,7 @@ function checkedBuildFixture(t, { nativeZstd = true, withDaemon = false } = {}) 
   const cpioData = cpio([['./init', Buffer.from('init')]]);
   const initrd = compress(cpioData);
   write('slot.raw', rootSlot());
-  write('tree/usr/bin/service', 'fixture', 0o755);
+  coreTree(write, 'tree');
   write('bin/uname', '#!/bin/sh\necho "$HOST_CPU"\n', 0o755);
   write('bin/mkosi', [
     '#!/bin/sh', 'set -eu',
@@ -636,7 +645,7 @@ test('a lab builder without native zstd checks every frame and preserves its las
   const { dir, work, write, cpioData, initrd, run, check, report } = checkedBuildFixture(t, { nativeZstd: false });
   // Model Debian 13's Node.js 20. Only exact, individual frames may reach
   // zstd, and the second archive must still be checked against the policy.
-  const later = cpio([['bin/later', Buffer.from('tool')]]);
+  const later = cpio([['sysroot', Buffer.from('later')]]);
   write('first.zst', initrd);
   write('first.cpio', cpioData);
   write('later.zst', compress(later));
@@ -651,14 +660,14 @@ test('a lab builder without native zstd checks every frame and preserves its las
   const boot = bootFile(0x8664, both);
   write('boot.efi', boot);
   check('x86_64', '--measure');
-  assert.deepEqual(report().initrdAllowlist, ['bin/later', 'init']);
+  assert.deepEqual(report().initrdAllowlist, ['init', 'sysroot']);
   const policy = { architecture: 'amd64', maxCoreBytes: 12288 + boot.length, maxInitrdBytes: both.length,
     maxPackBytes: {}, rootAllowlist: rootAllowlist(rootEntries(join(dir, 'tree'))), initrdAllowlist: ['init'] };
   write('reviewed policy.json', JSON.stringify(policy));
   const previous = write('lab work/releases/2/previous', 'accepted');
   const unlisted = run('x86_64', '--policy', 'reviewed policy.json');
   assert.equal(unlisted.status, 1, unlisted.stderr);
-  assert.match(unlisted.stderr, /Unlisted initrd path: bin\/later/);
+  assert.match(unlisted.stderr, /Unlisted initrd path: sysroot/);
   write('later.zst', 'invalid');
   const failed = run('x86_64', '--measure');
   assert.equal(failed.status, 1, failed.stderr);
@@ -675,9 +684,9 @@ test('a checked build replaces the lab release only after its split images pass'
     check(cpu, '--measure');
     assert.equal(report().architecture, architecture);
     const staged = JSON.parse(readFileSync(join(output, 'inventory.json'), 'utf8'));
-    assert.deepEqual(staged.packages[0].stagedPaths, ['/usr/bin/removed', '/usr/bin/service']);
+    assert.deepEqual(staged.packages[0].stagedPaths, ['/usr/bin/removed', '/usr/bin/systemctl']);
     assert.equal(staged.packages[0].architecture, architecture);
-    assert.deepEqual(report().packagePathMatches.packages[0].paths, ['/usr/bin/service']);
+    assert.deepEqual(report().packagePathMatches.packages[0].paths, ['/usr/bin/systemctl']);
     const policy = { architecture, maxCoreBytes: 12288 + boot.length, maxInitrdBytes: initrd.length,
       maxPackBytes: {}, rootAllowlist: rootAllowlist(rootEntries(join(dir, 'tree'))), initrdAllowlist: ['init'] };
     write('reviewed policy.json', JSON.stringify(policy));
@@ -695,7 +704,7 @@ test('a checked build replaces the lab release only after its split images pass'
   write('tree/usr/bin/unplanned', 'extra', 0o755);
   const extra = run('x86_64', '--policy', 'reviewed policy.json');
   assert.equal(extra.status, 1, extra.stderr);
-  assert.match(extra.stderr, /Unlisted root path: \/usr\/bin\/unplanned/);
+  assert.match(extra.stderr, /No reason to ship: \/usr\/bin\/unplanned/);
   const mismatch = run('aarch64', '--measure');
   assert.equal(mismatch.status, 1, mismatch.stderr);
   assert.match(mismatch.stderr, /architecture does not match/);
@@ -709,8 +718,9 @@ test('a checked build replaces the lab release only after its split images pass'
   }
   assert.equal(readFileSync(join(output, 'previous'), 'utf8'), 'accepted');
   assert.equal(report().architecture, 'amd64');
+  rmSync(join(work, 'tree/fail-inventory'));
+  rmSync(join(dir, 'tree/usr/bin/unplanned'));
   check('x86_64');
-  assert.equal(existsSync(join(output, 'inventory.json')), false);
   assert.equal(existsSync(join(output, 'measurement.json')), false);
   assert.deepEqual(readdirSync(join(work, 'releases')), ['2']);
 });
@@ -789,6 +799,8 @@ test('OS lab publishes both slot artifacts even beside a stale memory image', t 
 function splitArtifacts(write, ...steps) {
   const slot = write('bin/slot.raw', rootSlot());
   const boot = write('bin/arm64.efi', bootFile(0xaa64));
+  coreTree(write);
+  write('bin/fsck.erofs', '#!/bin/sh\ncp -R "${0%/*}/core-tree" "${1#--extract=}"\n', 0o755);
   write('bin/x86-64.efi', bootFile(0x8664));
   write('bin/mkosi', [
     '#!/bin/sh', 'set -eu',
@@ -811,11 +823,9 @@ test('ordinary arm64 builds enforce separate plain and daemon size limits withou
   write('bin/uname', '#!/bin/sh\necho aarch64\n', 0o755);
   const initrd = compress(cpio([['./init', Buffer.from('init')]]));
   writeFileSync(boot, bootFile(0xaa64, initrd));
-  write('tree/usr/bin/service', 'fixture', 0o755);
-  write('bin/fsck.erofs', '#!/bin/sh\ncp -R "${0%/*}/../tree" "${1#--extract=}"\n', 0o755);
   const daemon = write('canaverald', 'daemon', 0o755);
   write('core/src/apps/daemon/install/fixtures/canaveral-core.service', '[Service]\n');
-  for (const [binary, limit] of [['', 249224704], [daemon, 288239616]]) {
+  for (const [binary, limit] of [['', 78_000_000], [daemon, 98_000_000]]) {
     const root = rootSlot();
     const blocks = Math.floor((limit - 4096) / 4096);
     root.writeUInt32LE(blocks, 1060);
@@ -832,7 +842,7 @@ test('ordinary arm64 builds enforce separate plain and daemon size limits withou
     assert.equal(exact.status, 0, exact.stderr);
     const policy = write('permissive.json', JSON.stringify({
       architecture: 'arm64', maxCoreBytes: limit + 1, maxInitrdBytes: initrd.length, maxPackBytes: {},
-      rootAllowlist: rootAllowlist(rootEntries(join(dir, 'tree'))), initrdAllowlist: ['init'],
+      rootAllowlist: rootAllowlist(rootEntries(join(dir, 'bin/core-tree'))), initrdAllowlist: ['init'],
     }));
     const measured = run('--policy', policy);
     assert.equal(measured.status, 0, measured.stderr);
@@ -879,15 +889,55 @@ test('ordinary x86-64 builds keep the previous release on a mismatched UKI or in
   assert.deepEqual(readFileSync(join(work, 'releases/2/canaveral_2.efi')), bootFile(0x8664));
   assert.deepEqual(readdirSync(join(work, 'releases')), ['2']);
 
-  // An x86-64 build does not inherit the ARM64 size ceiling.
+  // Each architecture has its own size limit.
   const large = rootSlot();
   large.writeUInt32LE(65536, 1060);
   writeFileSync(slot, large);
   truncateSync(slot, 65536 * 4096);
   const larger = run();
-  assert.equal(larger.status, 0, larger.stderr);
-  assert.equal(existsSync(previous), false);
-  assert.equal(measureErofs(join(work, 'releases/2/canaveral_2.root-x86-64.raw')).filesystemBytes, 65536 * 4096);
+  assert.equal(larger.status, 1, larger.stderr);
+  assert.match(larger.stderr, /x86-64 plain: Core is \d+ bytes, above its 54000000-byte limit/);
+  assert.equal(readFileSync(previous, 'utf8'), 'accepted');
+});
+
+test('ordinary disk builds refuse content without a reason before replacing a good release', t => {
+  const { dir, write } = fixture(t);
+  const src = fileURLToPath(new URL('../../', import.meta.url));
+  const { boot } = splitArtifacts(write);
+  write('bin/uname', '#!/bin/sh\necho aarch64\n', 0o755);
+  const run = () => spawnSync('sh', [join(src, 'lab/build.sh'), '2'], {
+    encoding: 'utf8', env: { PATH: join(dir, 'bin') + ':' + process.env.PATH,
+      CANAVERAL_OS_SRC: src, CANAVERAL_OS_WORK: join(dir, 'lab work') },
+  });
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  const previous = write('lab work/releases/2/previous', 'accepted');
+  const refuses = pattern => {
+    const result = run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, pattern);
+    assert.equal(readFileSync(previous, 'utf8'), 'accepted');
+  };
+  for (const file of ['usr/bin/containerd', 'usr/local/bin/containerd-shim-runc-v2', 'usr/sbin/runc',
+    'opt/bin/qemu-system-x86_64', 'usr/share/bash-completion/completions/systemctl', 'etc/unplanned.conf']) {
+    const path = write('bin/core-tree/' + file, 'extra', 0o755);
+    refuses(new RegExp('No reason to ship: /' + file));
+    rmSync(path);
+  }
+  const wifi = 'kernel/drivers/net/wireless/ath/ath.ko.xz';
+  const disk = 'kernel/drivers/nvme/host/nvme.ko.xz';
+  const index = write('bin/core-tree/usr/lib/modules/6.12/modules.dep', `${wifi}:\n${disk}:\n`);
+  const module = write('bin/core-tree/usr/lib/modules/6.12/' + wifi, 'driver');
+  refuses(/Not a core driver: kernel\/drivers\/net\/wireless[^]*Missing core driver: kernel\/drivers\/nvme/);
+  rmSync(module);
+  writeFileSync(index, '');
+  writeFileSync(boot, bootFile(0xaa64, cpio([['init', Buffer.from('init')], ['usr/bin/bash', Buffer.from('shell')]])));
+  refuses(/No reason to ship in early boot: \/usr\/bin\/bash/);
+  writeFileSync(boot, bootFile(0xaa64));
+  // A pack has its own limit.
+  const mkosi = join(dir, 'bin/mkosi');
+  writeFileSync(mkosi, readFileSync(mkosi, 'utf8') + '\nmkdir -p "$out"; : > "$out/canaveral-wifi_$v.raw"; truncate -s 95000001 "$out/canaveral-wifi_$v.raw"\n');
+  refuses(/Driver pack wifi is 95000001 bytes, above its 95000000-byte limit/);
 });
 
 test('every Debian package comes from one dated snapshot, with security updates', () => {
@@ -900,53 +950,6 @@ test('every Debian package comes from one dated snapshot, with security updates'
   const release = /^Release=(.+)$/m.exec(config)[1];
   const suites = [...sources.matchAll(/^Suites: (.+)$/gm)].flatMap(match => match[1].split(' '));
   assert.deepEqual(suites, [release, `${release}-updates`, `${release}-security`]);
-});
-
-test('ordinary disk builds refuse bundled runtimes before replacing a good release', t => {
-  const { dir, write } = fixture(t);
-  const src = fileURLToPath(new URL('../../', import.meta.url));
-  const root = join(dir, 'staged root');
-  const work = join(dir, 'lab work');
-  write('bin/uname', '#!/bin/sh\necho aarch64\n', 0o755);
-  splitArtifacts(write, 'export SRCDIR="$PWD"', 'for hook in mkosi.finalize.d/*; do "$hook"; done');
-  const run = () => spawnSync('sh', [join(src, 'lab/build.sh'), '2'], {
-    encoding: 'utf8', env: { PATH: join(dir, 'bin') + ':' + process.env.PATH,
-      BUILDROOT: root, CANAVERAL_OS_SRC: src, CANAVERAL_OS_WORK: work },
-  });
-  write('staged root/usr/lib/modules/6.12/vmlinuz', 'kernel');
-  const updater = write('staged root/usr/lib/systemd/systemd-sysupdate', 'updater', 0o755);
-  write('staged root/usr/lib/canaveral-core/canaverald', 'daemon', 0o755);
-  write('staged root/usr/share/bash-completion/completions/runc', 'data');
-  write('staged root/usr/share/doc/containerd/copyright', 'notice');
-  symlinkSync('containerd', join(root, 'usr/share/doc/qemu-utils'));
-  const previous = write('lab work/releases/2/previous', 'accepted');
-  for (const program of ['usr/bin/containerd', 'usr/local/bin/containerd-shim-runc-v2',
-    'usr/sbin/runc', 'opt/bin/qemu-system-x86_64', 'usr/bin/qemu-system-aarch64']) {
-    const file = write('staged root/' + program, 'runtime', 0o755);
-    const result = run();
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /runtime/);
-    assert.equal(readFileSync(previous, 'utf8'), 'accepted');
-    rmSync(file);
-  }
-  const link = join(root, 'usr/bin/runc');
-  symlinkSync('alternate-runtime', link);
-  assert.equal(run().status, 1);
-  assert.equal(readFileSync(previous, 'utf8'), 'accepted');
-  rmSync(link);
-  const failedScan = write('bin/find', '#!/bin/sh\nexit 9\n', 0o755);
-  assert.notEqual(run().status, 0);
-  assert.equal(readFileSync(previous, 'utf8'), 'accepted');
-  rmSync(failedScan);
-  const clean = run();
-  assert.equal(clean.status, 0, clean.stderr);
-  assert.equal(existsSync(previous), false);
-  assert.equal(readFileSync(updater, 'utf8'), 'updater');
-  const definition = readFileSync(join(work, 'tree/mkosi.repart/10-root-a.conf'), 'utf8');
-  const excluded = [...definition.matchAll(/^ExcludeFilesTarget=(\S+)$/gm)].map(match => match[1]);
-  const omitted = path => excluded.some(dir => (path + '/').startsWith(dir.replace(/\/$/, '') + '/'));
-  assert.ok(omitted('/usr/share/lintian/overrides/base-files'));
-  assert.ok(!omitted('/usr/share/doc/containerd/copyright'));
 });
 
 test('only the single staged kernel is omitted from the root slot', t => {
@@ -1001,14 +1004,8 @@ test('native labs agree on the kernel, serial console, boot firmware and update 
     assert.ok(readFileSync(join(work, 'build-args'), 'utf8').split('\n').includes('--architecture=' + arch));
     const staged = name => readFileSync(join(work, 'tree', name), 'utf8');
     assert.doesNotMatch(staged('mkosi.conf'), /linux-image-|^Architecture=|console=/m);
-    const patterns = [...staged('mkosi.conf').matchAll(/^KernelModulesInitrdInclude=(.+)$/gm)].map(m => m[1]);
-    assert.ok(patterns.includes('default'));
-    for (const module of ['drivers/virtio/virtio_pci.ko', 'drivers/block/virtio_blk.ko',
-      'drivers/scsi/virtio_scsi.ko', 'drivers/ata/ahci.ko', 'drivers/nvme/host/nvme.ko',
-      'drivers/usb/storage/usb-storage.ko', 'fs/erofs/erofs.ko', 'fs/ext4/ext4.ko']) {
-      assert.ok(patterns.some(pattern => new RegExp(pattern).test(module)), module);
-    }
-    assert.match(staged('mkosi.conf'), /^KernelModulesInitrdExclude=\.\*$/m);
+    assert.match(staged('mkosi.conf'), /^KernelModulesInitrd=no$/m);
+    assert.ok(statSync(join(work, 'tree/mkosi.finalize.d/45-split-core')).mode & 0o111);
     assert.ok(statSync(join(work, 'tree/mkosi.finalize.d/50-omit-kernel')).mode & 0o111);
     const config = staged('mkosi.conf.d/10-' + arch + '.conf');
     assert.ok(config.includes('[Match]\nArchitecture=' + arch + '\n'));
@@ -1130,10 +1127,11 @@ test('the A/B trial stages one stripped release daemon in all three images and k
   const os = join(dir, 'os source');
   const work = join(dir, 'lab work');
   const core = join(dir, 'core source');
-  for (const name of ['lab/build.sh', 'lab/lib.sh', 'lab/check-core-programs.sh', 'lab/omit-root-kernel.sh',
+  for (const name of ['lab/build.sh', 'lab/lib.sh', 'lab/split-core.sh', 'lab/capture-inventory.sh', 'lab/check-core-files.mjs', 'lab/omit-root-kernel.sh',
     'lab/check-core-size.mjs', 'tools/build/debian-os/image.mjs', 'tools/build/debian-os/initrd.mjs',
     'tools/build/debian-os/inventory.mjs', 'tools/build/debian-os/firmware.mjs',
-    'tools/build/debian-os/update-libraries.mjs',
+    'tools/build/debian-os/update-libraries.mjs', 'tools/build/debian-os/core-files.mjs',
+    'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os.mjs',
     'mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health',
     'mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf']) {
     write('os source/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
