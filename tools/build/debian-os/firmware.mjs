@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, matchesGlob, posix } from 'node:path';
 
 // kmod -0 separates records with NUL. Each filename header is followed
 // by key=value records. Check every header before assigning declarations.
@@ -77,4 +77,66 @@ export function reviewFirmware(root, entries, driverSets) {
     }
   }
   return review;
+}
+
+// Drivers that load files they do not declare, or only by the start of a name.
+const undeclared = [
+  [/\/ath11k_pci\./, /^ath11k\/(?:QCA|QCN|WCN)/],
+  [/\/ath12k\./, /^ath12k\/(?:QCN|WCN)/],
+  [/\/ath10k_(?:pci|sdio|usb)\./, /^ath10k\/QCA/],
+  [/\/brcmfmac\./, /^brcm\/brcmfmac/],
+];
+const versioned = /^((?:.*\/)?iwlwifi-.+-)(\d+)\.ucode$/;
+
+// Returns the firmware files that the given modules load, with the links to
+// them, and the declared names that Debian does not ship.
+export function selectFirmware(root, entries, release, modules) {
+  const base = '/usr/lib/firmware/';
+  const files = new Map(entries.filter(({ path, type }) => path.startsWith(base) && type !== 'directory')
+    .map(entry => [entry.path.slice(base.length), entry]));
+  const paths = [...modules].map(module => join(realpathSync(root), 'usr/lib/modules', release, module));
+  const names = new Set([...declarations(paths).values()].flatMap(found => [...found]));
+  const selected = new Set();
+  const missing = [];
+  for (const name of names) {
+    let found = [];
+    const version = versioned.exec(name);
+    if (files.has(name)) found = [name];
+    else if (version) {
+      // The driver accepts a range of versions and declares only the newest.
+      const [, prefix, newest] = version;
+      const available = [...files.keys()].map(file => versioned.exec(file))
+        .filter(match => match?.[1] === prefix && Number(match[2]) <= Number(newest))
+        .sort((a, b) => Number(b[2]) - Number(a[2]));
+      found = available.slice(0, 1).map(match => match[0]);
+    } else if (/[*?[]/.test(name)) found = [...files.keys()].filter(file => matchesGlob(file, name));
+    if (version) {
+      const prefix = version[1].replace(/-$/, '');
+      if (files.has(`${prefix}.pnvm`)) found.push(`${prefix}.pnvm`);
+    }
+    if (!found.length) missing.push(name);
+    for (const file of found) selected.add(file);
+  }
+  for (const [module, pattern] of undeclared) {
+    if ([...modules].some(path => module.test(path))) {
+      for (const file of files.keys()) if (pattern.test(file)) selected.add(file);
+    }
+  }
+  // Debian leads some names through /etc/alternatives. Copy the file to the
+  // name that the driver asks for, because an add-on only extends /usr.
+  const tree = new Map(entries.map(entry => [entry.path, entry]));
+  const target = path => posix.resolve(posix.dirname(path), tree.get(path).target).replace(/^\/lib\//, '/usr/lib/');
+  const copies = new Map();
+  for (const file of selected) {
+    if (files.get(file).type !== 'symlink') continue;
+    let path = target(base + file);
+    if (path.startsWith(base) && files.has(path.slice(base.length))) {
+      selected.add(path.slice(base.length));
+      continue;
+    }
+    for (let hops = 0; tree.get(path)?.type === 'symlink' && hops < 8; hops++) path = target(path);
+    if (tree.get(path)?.type !== 'file') throw new Error(`Firmware link without its file: ${file}`);
+    copies.set(base + file, path);
+  }
+  return { files: [...selected].map(file => base + file).sort(), copies, missing: missing.sort() };
 }

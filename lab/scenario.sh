@@ -80,4 +80,15 @@ expect "fell back to release 2" "$out" 'IMAGE_VERSION="2"'
 expect "release 3 marked bad" "$out" 'canaveral_3+0-3\.efi'
 expect "/var kept across the rollback" "$out" '^node-state-survives$'
 
+step "4. start release 3 again, now with a damaged system partition"
+run "mv /efi/EFI/Linux/canaveral_3+0-3.efi /efi/EFI/Linux/canaveral_3+3-0.efi && dd if=/dev/zero of=/dev/disk/by-partlabel/canaveral_3 bs=1M count=1 conv=fsync && sync" >/dev/null ||
+  die "cannot damage release 3"
+reboot_node; off=$reboot_off
+booted 2 "$off"
+log=$(node_log "$node" "$off")
+boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=canaveral_3 " || true)
+[ "$boots" -eq 3 ] || die "expected 3 boots of the damaged release, saw $boots"
+printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
+echo "ok: fell back to release 2 from early boot"
+
 step "PASS"

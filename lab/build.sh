@@ -61,17 +61,15 @@ trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT TERM
 rsync -a --delete --exclude='/mkosi.output' --exclude='/mkosi.cache' \
   --include='/mkosi.*' --exclude='/*' "$src/" "$work/tree/"
-if [ "$measure" = 1 ]; then
-  # mkosi exposes the build tree as SRCDIR in its host-side script sandbox.
-  # The sync above removes these inputs before the next ordinary build.
-  mkdir -p "$work/tree/mkosi.postinst.d"
-  rsync -a --exclude='*.test.mjs' "$src/tools/build/" "$work/tree/mkosi.inventory/"
-  install -m 0755 "$src/lab/capture-inventory.sh" "$work/tree/mkosi.postinst.d/60-capture-inventory"
-fi
+# mkosi exposes the build tree as SRCDIR in its host-side script sandbox.
+# The sync above removes these inputs before the next build.
+rsync -a --exclude='*.test.mjs' "$src/tools/build/" "$work/tree/mkosi.inventory/"
+mkdir -p "$work/tree/mkosi.postinst.d"
+install -m 0755 "$src/lab/capture-inventory.sh" "$work/tree/mkosi.postinst.d/60-capture-inventory"
 # Only the disk builder writes a repart definition. The source checkout
 # stays read-only and the directory-based development image keeps its kernel.
 mkdir -p "$work/tree/mkosi.finalize.d"
-install -m 0755 "$src/lab/check-core-programs.sh" "$work/tree/mkosi.finalize.d/40-check-core-programs"
+install -m 0755 "$src/lab/split-core.sh" "$work/tree/mkosi.finalize.d/45-split-core"
 install -m 0755 "$src/lab/omit-root-kernel.sh" "$work/tree/mkosi.finalize.d/50-omit-kernel"
 set --
 if [ -n "$daemon" ]; then
@@ -131,7 +129,10 @@ boot_file=$out/canaveral_$version.efi
 # the builder is not producing the optional full measurement.
 variant=plain
 if [ -n "$daemon" ]; then variant=daemon; fi
-node "$src/lab/check-core-size.mjs" "$variant" "$root_slot" "$boot_file" "$lab_arch"
+set -- "$out"/canaveral-*_"$version".raw
+[ -e "$1" ] || shift
+node "$src/lab/check-core-size.mjs" "$variant" "$lab_arch" "$root_slot" "$boot_file" "$@"
+node --no-warnings "$src/lab/check-core-files.mjs" "$root_slot" "$boot_file"
 if [ "$measure" = 1 ]; then
   set --
   if [ -n "$policy" ]; then set -- --policy "$policy"; fi
