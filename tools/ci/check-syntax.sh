@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-for script in dev lab/*.sh tools/ci/*.sh mkosi.finalize mkosi.postinst mkosi.extra/usr/lib/canaveral-os/health; do
+for script in dev lab/*.sh tools/ci/*.sh mkosi.finalize mkosi.postinst mkosi.extra/usr/lib/canaveral-os/health mkosi.extra/usr/lib/canaveral-os/driver-packs; do
   sh -n "$script"
 done
 for module in lab/*.mjs tools/build/*.mjs tools/build/debian-os/*.mjs tools/ci/*.mjs; do

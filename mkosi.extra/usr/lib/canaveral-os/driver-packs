@@ -1,0 +1,15 @@
+#!/bin/sh
+# A driver pack is a system extension in /var/lib/extensions for one release.
+# systemd-sysext activates the packs of this release. Load the drivers they
+# bring, and let the next update fetch the same packs.
+set -eu
+for pack in /var/lib/extensions/canaveral-*_*.raw; do
+  [ -e "$pack" ] || continue
+  name=${pack##*/canaveral-}
+  feature=/run/sysupdate.d/driver-${name%%_*}.feature.d
+  mkdir -p "$feature"
+  printf '[Feature]\nEnabled=yes\n' > "$feature/installed.conf"
+done
+udevadm trigger --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=sdio \
+  --subsystem-match=platform --subsystem-match=acpi
+udevadm settle --timeout=30

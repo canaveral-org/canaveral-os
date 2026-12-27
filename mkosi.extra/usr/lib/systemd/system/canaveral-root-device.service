@@ -1,0 +1,15 @@
+[Unit]
+Description=Remember the disk of the system partition
+# An active system extension puts an overlay on /usr. systemd-sysupdate then no
+# longer finds the disk to update, unless this link tells it.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=systemd-sysext.service sysinit.target shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'ln -sfn "$$(findmnt -n -o SOURCE /)" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
+
+[Install]
+WantedBy=sysinit.target

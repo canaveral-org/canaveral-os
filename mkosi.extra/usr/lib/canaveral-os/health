@@ -12,6 +12,15 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
 [ -e /usr/lib/canaveral-os/break-health ] && fail "release $IMAGE_VERSION was built to fail its probe"
 
+# A machine keeps the driver packs it was installed with. Without them this
+# release may lack its disks or its network at the next start.
+for pack in /var/lib/extensions/canaveral-*_*.raw; do
+  [ -e "$pack" ] || continue
+  pack=${pack##*/}
+  pack=${pack%_*}
+  [ -e "/usr/lib/extension-release.d/extension-release.${pack}_$IMAGE_VERSION" ] || fail "$pack is not active"
+done
+
 # Match the role canaverald starts from its system state. An enrolled host
 # has no local store. A provisioned control replica may also be enrolled.
 core_healthy() {

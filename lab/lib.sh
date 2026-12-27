@@ -68,7 +68,9 @@ node_install() {
 # Boot node NAME under QEMU with the serial console on a Unix socket
 # (commands) and a log file (output).
 node_start() {
-  node_boot "$1" -nic user,model=virtio-net-pci
+  _n=$1
+  shift
+  node_boot "$_n" -nic user,model=virtio-net-pci "$@"
 }
 
 # One private Ethernet segment between two disk guests. Neither endpoint
@@ -134,6 +136,9 @@ publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
   mkdir -p "$work/mirror"
   cp "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral_$1.root-$lab_arch.raw" "$work/mirror/" || return 1
+  for _f in "$releases/$1"/canaveral-*_"$1".raw; do
+    [ ! -e "$_f" ] || cp "$_f" "$work/mirror/" || return 1
+  done
   (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
 }
 
