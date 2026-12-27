@@ -890,6 +890,18 @@ test('ordinary x86-64 builds keep the previous release on a mismatched UKI or in
   assert.equal(measureErofs(join(work, 'releases/2/canaveral_2.root-x86-64.raw')).filesystemBytes, 65536 * 4096);
 });
 
+test('every Debian package comes from one dated snapshot, with security updates', () => {
+  const sources = readFileSync(new URL('../../mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources', import.meta.url), 'utf8');
+  const uris = [...sources.matchAll(/^URIs: (.+)$/gm)].map(match => match[1]);
+  const dates = uris.map(uri => /^https:\/\/snapshot\.debian\.org\/archive\/(debian|debian-security)\/(\d{8}T\d{6}Z)$/.exec(uri));
+  assert.deepEqual(dates.map(match => match?.[1]), ['debian', 'debian-security']);
+  assert.equal(new Set(dates.map(match => match[2])).size, 1);
+  const config = readFileSync(new URL('../../mkosi.conf', import.meta.url), 'utf8');
+  const release = /^Release=(.+)$/m.exec(config)[1];
+  const suites = [...sources.matchAll(/^Suites: (.+)$/gm)].flatMap(match => match[1].split(' '));
+  assert.deepEqual(suites, [release, `${release}-updates`, `${release}-security`]);
+});
+
 test('ordinary disk builds refuse bundled runtimes before replacing a good release', t => {
   const { dir, write } = fixture(t);
   const src = fileURLToPath(new URL('../../', import.meta.url));
