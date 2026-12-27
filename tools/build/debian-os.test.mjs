@@ -827,7 +827,7 @@ test('ordinary arm64 builds enforce separate plain and daemon size limits withou
   writeFileSync(boot, bootFile(0xaa64, initrd));
   const daemon = write('canaverald', 'daemon', 0o755);
   write('core/src/apps/daemon/install/fixtures/canaveral-core.service', '[Service]\n');
-  for (const [binary, limit] of [['', 78_000_000], [daemon, 98_000_000]]) {
+  for (const [binary, limit] of [['', 81_000_000], [daemon, 101_000_000]]) {
     const root = rootSlot();
     const blocks = Math.floor((limit - 4096) / 4096);
     root.writeUInt32LE(blocks, 1060);
@@ -898,7 +898,7 @@ test('ordinary x86-64 builds keep the previous release on a mismatched UKI or in
   truncateSync(slot, 65536 * 4096);
   const larger = run();
   assert.equal(larger.status, 1, larger.stderr);
-  assert.match(larger.stderr, /x86-64 plain: Core is \d+ bytes, above its 54000000-byte limit/);
+  assert.match(larger.stderr, /x86-64 plain: Core is \d+ bytes, above its 57000000-byte limit/);
   assert.equal(readFileSync(previous, 'utf8'), 'accepted');
 });
 
