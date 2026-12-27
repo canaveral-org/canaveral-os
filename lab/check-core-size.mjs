@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
+import { driverPacks } from '../tools/build/debian-os/drivers.mjs';
 import { measureCore } from '../tools/build/debian-os/image.mjs';
 
 // Bytes of the system partition and the boot file, and of each driver pack.
@@ -22,6 +23,7 @@ try {
   for (const [label, key, bytes] of sizes) console.log(`${label}: ${bytes} of ${limits[target][key]} bytes`);
   const problems = sizes.filter(([, key, bytes]) => !(bytes <= limits[target][key]))
     .map(([label, key, bytes]) => `${target} ${variant}: ${label} is ${bytes} bytes, above its ${limits[target][key]}-byte limit`);
+  for (const name of driverPacks) if (!sizes.some(([, key]) => key === name)) problems.push(`Missing driver pack: ${name}`);
   if (problems.length) throw new Error(problems.join('\n'));
 } catch (error) {
   console.error(error.message);
