@@ -62,6 +62,7 @@ const rules = [
   [service('systemd-resolved'), 'run', 'DNS servers of the network'],
   [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
   [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
+  [program('nsenter', 'setpriv'), 'run', 'Set up container networks, and start the virtual machine supervisor with fewer rights'],
   [program('systemd-run'), 'run', 'Runs a command as the daemon does, for the health check'],
 
   // Updates and add-ons.
@@ -189,11 +190,12 @@ export const earlyFiles = (root, entries) =>
   select(root, entries, [...early, [earlyServices, 'start', 'Services of early boot']], () => true);
 
 // Paths of early boot that nobody gave a reason. Its files are copies of the
-// core image, apart from the few that split.mjs writes.
+// core image, firmware included, apart from the few that split.mjs writes.
 export function unexpectedEarlyPaths(root, entries, release, modules, paths) {
   const allowed = new Set([...earlyFiles(root, entries).keys(), ...[...modules].map(module => `/usr/lib/modules/${release}/${module}`),
     '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service']);
+  const firmware = new Set(entries.map(({ path }) => path).filter(path => path.startsWith('/usr/lib/firmware')));
   const parents = new Set([...allowed].flatMap(path => path.split('/').map((_, index, parts) => parts.slice(0, index).join('/'))));
-  return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !earlyServices.test(path) &&
+  return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !firmware.has(path) && !earlyServices.test(path) &&
     !/^\/(?:dev|proc|run|sys|sysroot|tmp|var)$|^\/usr\/lib\/modules\/[^/]+\/modules\.[a-z.]+$/.test(path));
 }
