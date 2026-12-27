@@ -18,7 +18,7 @@ run() {
     echo "note: the console lost a line, sending it again" >&2
     node_send "$node" "$(printf '\025')$run_line" || return 1
   fi
-  node_wait "$node" "^$run_tag rc=" "$run_off" "${2:-120}" || return 1
+  node_wait "$node" "^$run_tag rc=[0-9]" "$run_off" "${2:-120}" || return 1
   run_out=$(node_log "$node" "$run_off" | sed -n "/^begin$run_tag\$/,/^$run_tag rc=/p")
   printf '%s\n' "$run_out" | sed '1d;$d'
   printf '%s\n' "$run_out" | tail -n 1 | grep -q "^$run_tag rc=0\$"
