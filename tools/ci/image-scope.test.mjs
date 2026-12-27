@@ -27,9 +27,14 @@ test('only changes that cannot reach an image skip the image build', t => {
   assert.equal(scope('README.md', 'tools/build/debian-os.test.mjs'), 'image=false');
   assert.equal(scope('README.md', 'lab/lib.sh'), 'image=true');
   for (const path of ['mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health', 'tools/build/debian-os/drivers.mjs',
-    '.github/workflows/os.yaml', 'something/new', 'a name with spaces']) assert.equal(scope(path), 'image=true', path);
+    '.github/workflows/os.yaml', 'something/new', 'mkosi.extra/usr/lib/a.test.mjs', 'a name with spaces']) assert.equal(scope(path), 'image=true', path);
   // An unknown base must stop the check instead of skipping the image.
   assert.notEqual(spawnSync('sh', [script, 'missing'], { cwd: repository }).status, 0);
+});
+
+test('the builder never brings packages that are newer than the snapshot', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/os.yaml', import.meta.url), 'utf8');
+  assert.match(workflow, /\n {6}image: debian@sha256:[0-9a-f]{64}\n/);
 });
 
 test('the required check fails unless the image passed or was not needed', () => {
