@@ -29,6 +29,14 @@ case $(uname -m) in
   *) echo "The OS lab needs an arm64 or x86-64 host" >&2; exit 2 ;;
 esac
 
+# CANAVERAL_OS_EMULATE=1 boots without KVM, for one on a hosted arm64 runner.
+# The architected pointer authentication would take most of that time.
+if [ "${CANAVERAL_OS_EMULATE:-0}" = 1 ]; then
+  lab_accel=tcg,thread=multi
+  lab_cpu=max
+  if [ "$lab_arch" = arm64 ]; then lab_cpu=max,pauth-impdef=on; fi
+fi
+
 # Keep the targeted build, caches and trial disks separate from the
 # native A/B scenario, even when both trials run on an x86-64 builder.
 x86_pair() {

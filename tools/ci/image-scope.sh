@@ -1,0 +1,14 @@
+#!/bin/sh
+# Says whether the files changed since BASE can affect an image or the lab.
+# Usage: image-scope.sh BASE
+# Anything that is not known to be harmless counts.
+set -eu
+changed=$(git diff --name-only --no-renames "$1" HEAD)
+image=false
+for path in $changed; do
+  case $path in
+    README.md|LICENSE*|.gitignore|tools/*.test.mjs|tools/ci/pr-description.mjs|tools/ci/snapshot-age.mjs|.github/workflows/package-age.yaml|.github/workflows/pr-description.yaml) ;;
+    *) image=true ;;
+  esac
+done
+echo "image=$image"

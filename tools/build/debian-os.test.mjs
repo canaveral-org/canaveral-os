@@ -1043,6 +1043,19 @@ test('native labs agree on the kernel, serial console, boot firmware and update 
   assert.equal(readFileSync(old, 'utf8'), 'stored release');
 });
 
+test('the lab emulates the processor only when asked', t => {
+  const { dir, write } = fixture(t);
+  const lib = fileURLToPath(new URL('../../lab/lib.sh', import.meta.url));
+  write('bin/uname', '#!/bin/sh\necho "$HOST_CPU"\n', 0o755);
+  const guest = (cpu, emulate) => spawnSync('sh', ['-ec', '. "$1"; echo "$lab_accel $lab_cpu"', 'sh', lib], {
+    encoding: 'utf8', env: { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOST_CPU: cpu,
+      CANAVERAL_OS_WORK: dir, ...emulate && { CANAVERAL_OS_EMULATE: emulate } },
+  }).stdout.trim();
+  for (const cpu of ['aarch64', 'x86_64']) for (const off of ['', '0']) assert.equal(guest(cpu, off), 'kvm host');
+  assert.equal(guest('aarch64', '1'), 'tcg,thread=multi max,pauth-impdef=on');
+  assert.equal(guest('x86_64', '1'), 'tcg,thread=multi max');
+});
+
 test('the two disk guests share only a private socket and keep distinct adapters across starts', t => {
   const { dir, write } = fixture(t);
   const lib = fileURLToPath(new URL('../../lab/lib.sh', import.meta.url));

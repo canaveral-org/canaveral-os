@@ -18,10 +18,11 @@ run() {
     echo "note: the console lost a line, sending it again" >&2
     node_send "$node" "$(printf '\025')$run_line" || return 1
   fi
-  node_wait "$node" "^$run_tag rc=" "$run_off" "${2:-120}" || return 1
+  node_wait "$node" "^$run_tag rc=[0-9]" "$run_off" "${2:-120}" || return 1
   run_out=$(node_log "$node" "$run_off" | sed -n "/^begin$run_tag\$/,/^$run_tag rc=/p")
   printf '%s\n' "$run_out" | sed '1d;$d'
-  printf '%s\n' "$run_out" | tail -n 1 | grep -q "^$run_tag rc=0\$"
+  # A kernel message can follow the result on the same line.
+  printf '%s\n' "$run_out" | tail -n 1 | grep -a -q "^$run_tag rc=0\([^0-9]\|\$\)"
 }
 expect() { # expect "description" "output" "pattern"
   printf '%s\n' "$2" | grep -a -q -- "$3" || die "$1: expected '$3' in:
@@ -44,6 +45,9 @@ boot_console() {
   booted_end=$(( $(date +%s) + 120 ))
   until run "stty -echo" 10 >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$booted_end" ] || die "no shell on release $1"
+    # A line that arrived in part can leave the shell waiting for a closing
+    # quote. Ctrl-C ends that, and there is nothing else to interrupt yet.
+    node_send "$node" "$(printf '\003')"
     sleep 3
   done
 }
