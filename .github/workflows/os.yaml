@@ -5,16 +5,94 @@ on:
     types: [checks_requested]
 permissions:
   contents: read
+concurrency:
+  group: os-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  os-ci:
+  source:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      image: ${{ steps.scope.outputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.22.3'
       - name: Check shell and JavaScript syntax
         run: sh tools/ci/check-syntax.sh
+      - name: Find out whether the change can affect an image
+        id: scope
+        run: sh tools/ci/image-scope.sh HEAD^1 >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: source
+    if: needs.source.outputs.image == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Hosted arm64 runners have no KVM, so QEMU emulates the processor.
+          - { arch: arm64, runner: ubuntu-24.04-arm, emulate: 1, qemu: qemu-system-arm qemu-efi-aarch64 }
+          - { arch: x86-64, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    container:
+      image: debian:trixie-slim
+      options: --privileged -v /dev:/dev
+    env:
+      CANAVERAL_OS_WORK: /work
+      CANAVERAL_OS_EMULATE: ${{ matrix.emulate }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools from the snapshot of the image
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null
+          rm /etc/apt/sources.list.d/*
+          cp mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources /etc/apt/sources.list.d/
+          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/90-snapshot
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends --allow-downgrades \
+            mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
+            dosfstools mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
+            debian-archive-keyring python3 uidmap ipxe-qemu ${{ matrix.qemu }} >/dev/null
+      - name: Keep downloaded packages between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /work/cache/packages
+          key: packages-${{ matrix.arch }}-${{ hashFiles('mkosi.sandbox/**', 'mkosi.conf', 'mkosi.conf.d/**') }}
+      - name: Build release 1, and check its size and contents
+        run: sh lab/build.sh 1 --measure
+      - name: Build release 2, and release 3 that fails its health check
+        run: |
+          sh lab/build.sh 2
+          sh lab/build.sh 3 --broken
+      - name: Install, update, fail an update and roll back
+        run: sh lab/scenario.sh
+      - name: Show the console of the machine
+        if: failure()
+        run: tail -c 20000 /work/nodes/node-1/serial.log || true
+
+  # The required check. It fails when an image was needed and did not pass.
+  os-ci:
+    needs: [source, image]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          SOURCE: ${{ needs.source.result }}
+          NEEDED: ${{ needs.source.outputs.image }}
+          IMAGE: ${{ needs.image.result }}
+        run: |
+          echo "source: $SOURCE, image needed: $NEEDED, image: $IMAGE"
+          [ "$SOURCE" = success ]
+          case $NEEDED:$IMAGE in true:success|false:skipped) ;; *) exit 1 ;; esac

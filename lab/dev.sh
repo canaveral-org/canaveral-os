@@ -113,10 +113,16 @@ image() {
   sudo mkdir -p "$dev/tree" "$dev/cache/packages"
   sudo rsync -a --delete --exclude='/mkosi.output' --exclude='/mkosi.cache' \
     --include='/mkosi.*' --exclude='/*' "$src/" "$dev/tree/"
+  # mkosi reuses its cached tree even when the package snapshot has moved.
+  # A second -f makes it start again.
+  pin=$(sha256sum < "$src/mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources")
+  force=-f
+  [ "$(cat "$dev/cache/snapshot" 2>/dev/null)" = "$pin" ] || force=-ff
   (cd "$dev/tree" && sudo mkosi --profile=dev --format=directory --bootable=no --incremental=yes \
     --image-version=dev --output=image \
     --package-cache-dir="$dev/cache/packages" --cache-dir="$dev/cache" \
-    --output-dir="$dev" -f build)
+    --output-dir="$dev" "$force" build)
+  echo "$pin" | sudo tee "$dev/cache/snapshot" >/dev/null
 }
 
 up() {

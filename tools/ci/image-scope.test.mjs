@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const script = fileURLToPath(new URL('./image-scope.sh', import.meta.url));
+
+test('only changes that cannot reach an image skip the image build', t => {
+  const repository = mkdtempSync(join(tmpdir(), 'image-scope-'));
+  t.after(() => rmSync(repository, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repository });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  const scope = (...paths) => {
+    for (const path of paths) {
+      mkdirSync(dirname(join(repository, path)), { recursive: true });
+      writeFileSync(join(repository, path), `${Math.random()}`);
+    }
+    git('add', '-A');
+    git('commit', '-q', '-m', 'change');
+    return execFileSync('sh', [script, 'HEAD^1'], { cwd: repository, encoding: 'utf8' }).trim();
+  };
+  assert.equal(scope('README.md', 'tools/build/debian-os.test.mjs'), 'image=false');
+  assert.equal(scope('README.md', 'lab/lib.sh'), 'image=true');
+  for (const path of ['mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health', 'tools/build/debian-os/drivers.mjs',
+    '.github/workflows/os.yaml', 'something/new', 'a name with spaces']) assert.equal(scope(path), 'image=true', path);
+  // An unknown base must stop the check instead of skipping the image.
+  assert.notEqual(spawnSync('sh', [script, 'missing'], { cwd: repository }).status, 0);
+});
+
+test('the required check fails unless the image passed or was not needed', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/os.yaml', import.meta.url), 'utf8');
+  const lines = /\n {8}run: \|\n((?: {10}.*\n?)+)$/.exec(workflow)[1];
+  const passes = (SOURCE, NEEDED, IMAGE) => spawnSync('bash', ['-e', '-c', lines], { env: { ...process.env, SOURCE, NEEDED, IMAGE } }).status === 0;
+  assert.ok(passes('success', 'true', 'success'));
+  assert.ok(passes('success', 'false', 'skipped'));
+  for (const result of [['failure', '', 'skipped'], ['success', 'true', 'failure'], ['success', 'true', 'cancelled'],
+    ['success', 'true', 'skipped'], ['success', '', 'skipped']]) assert.ok(!passes(...result), result.join());
+});
