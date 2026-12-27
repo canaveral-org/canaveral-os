@@ -1,7 +1,8 @@
 [Unit]
 Description=Remember the disk of the system partition
 # An active system extension puts an overlay on /usr. systemd-sysupdate then no
-# longer finds the disk to update, unless this link tells it.
+# longer finds the disk to update, unless this link tells it. findmnt pads the
+# device number with spaces, which only an unquoted expansion drops.
 DefaultDependencies=no
 Conflicts=shutdown.target
 Before=systemd-sysext.service sysinit.target shutdown.target
@@ -9,7 +10,7 @@ Before=systemd-sysext.service sysinit.target shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -ec 'ln -sfn "/dev/block/$$(findmnt -n -o MAJ:MIN /)" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
+ExecStart=/bin/sh -ec 'ln -sfn /dev/block/$$(findmnt -n -o MAJ:MIN /) /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
 
 [Install]
 WantedBy=sysinit.target
