@@ -138,8 +138,10 @@ for id in "$(disk TARGET .id)" "$(disk BUSY .id)" "$(disk TWIN .id)"; do
 done
 if out=$(write "$(disk NEW .id)"); then die "it wrote without --erase"; fi
 expect "it asks before it erases" "$out" 'Add --erase'
-write "$(disk NEW .id) --erase" > "$dir/medium.json" || die "no medium: $(cat "$dir/medium.json")"
-cat "$dir/medium.json"
+write "$(disk NEW .id) --erase" > "$dir/medium.txt" || die "no medium: $(cat "$dir/medium.txt")"
+cat "$dir/medium.txt"
+# The command also says what it is doing.
+grep '^{' "$dir/medium.txt" > "$dir/medium.json" || die "the command did not say what it made"
 key=$(jq -r .keyFile "$dir/medium.json")
 # The mark for the end of an answer has to start a line.
 run "cat $key; echo" > "$dir/home/new.json"
