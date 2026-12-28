@@ -60,7 +60,7 @@ expect "automatic updates are off" "$out" "^timers: disabled$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 try_update || die "a machine without a track fails to update: $update_out"
 expect "a machine without a track installs nothing" "$update_out" "follows no track"
-follow dev
+follow_by_hand dev
 
 step "2. install the network and storage driver packs"
 publish 1

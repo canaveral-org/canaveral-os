@@ -52,7 +52,7 @@ step "1. start release 1 on a machine without keys"
 node_start "$node" -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 booted 1 0
 expect "Secure Boot is on after the first start" "$(run "bootctl status")" 'Secure Boot: enabled (user)'
-follow dev
+follow_by_hand dev
 
 step "2. offer release 2 in ways that the machine has to refuse"
 publish 2
@@ -74,9 +74,9 @@ refused "the list of the nightly track" "the update list has no release for the 
 rm -r "$folder"
 publish 2 stable
 sign stable "$old_keys/list-dev.key"
-follow stable
+follow_by_hand stable
 refused "a stable list signed with the dev key" "nobody who may publish for the stable track signed the update list"
-follow dev
+follow_by_hand dev
 for part in "root-$lab_arch.raw" "root-$lab_arch-verity.raw" "boot-$lab_arch.efi"; do
   publish 2
   flip "$folder/canaveral-dev_2.$part"
@@ -202,7 +202,7 @@ sign dev
 if try_update; then die "release 5 goes back to release 4"; fi
 expect "an older release is refused" "$update_out" "release 4 is older than 5"
 publish 5 stable
-follow stable
+follow_by_hand stable
 try_update || die "release 5 does not accept the stable key: $update_out"
 expect "the stable key counts for the stable track" "$update_out" "release 5 is the newest"
 

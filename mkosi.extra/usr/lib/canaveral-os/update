@@ -1,31 +1,145 @@
 #!/bin/sh
-# Install the newest release of the track that this machine follows. The next
-# start then tries it. /var/lib/canaveral-os/update.conf holds the choices:
+# Keeps this machine on the newest release of the track that it follows. The
+# machine always asks the server itself. Nothing can push an update to it.
+#
+#   update            look for a release, and install it when the settings allow
+#   update --now      install it whatever the settings say about the moment
+#   update --go-back  start the previous release again, and skip this one
+#   update --status   only write the status file
+#
+# /var/lib/canaveral-os/update.conf holds the choices:
 #
 #   track=dev|nightly|stable    without one, nothing is installed
+#   install=at-once|night|approval   when, normally as the track says
+#   night=02-05                 the hours for "night", in UTC
+#   restart=no                  install, but leave the restart to someone else
+#   older=yes                   once, take the newest release of the track even
+#                               when it is older than the one that runs
 #   source=URL                  another server with the same folders
 #
 # Who may sign for a track, and the name of its folder, are part of the image.
+# /run/canaveral-os/update.json says what happens.
 set -eu
 here=/usr/lib/canaveral-os
-settings=/var/lib/canaveral-os/update.conf
-work=/run/canaveral-os/update
-say() { echo "canaveral-update: $*" >&2; }
-refuse() { say "refused: $*"; exit 1; }
-setting() { [ ! -e "$settings" ] || sed -n "s/^$1=//p" "$settings" | tail -n 1; }
-newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+state=/var/lib/canaveral-os
+run=/run/canaveral-os
+boot=/efi/EFI/Linux
+settings=$state/update.conf
+work=$run/update
 # shellcheck source=/dev/null
 . /usr/lib/os-release
+running=$IMAGE_VERSION
+setting() { [ ! -e "$settings" ] || sed -n "s/^$1=//p" "$settings" | tail -n 1; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+skipped() { [ -e "$state/skipped" ] && grep -Fqx -- "$1" "$state/skipped"; }
+skip() { skipped "$1" || echo "$1" >> "$state/skipped"; }
 
+# The boot files say which releases are here. A new one has its tries in its
+# name until it has passed its check: canaveral_VERSION+LEFT-DONE.efi.
+look_around() {
+  previous='' pending='' failed='' trial=true own=''
+  for file in "$boot"/canaveral_*.efi; do
+    [ -e "$file" ] || continue
+    name=${file##*/canaveral_}; name=${name%.efi}
+    version=${name%%+*}; tries=${name#"$version"}
+    if [ "$version" = "$running" ]; then
+      own=$file
+      [ -n "$tries" ] || trial=false
+      continue
+    fi
+    case $tries in
+      # It used up all its tries, so it does not work here.
+      +0-[3-9]*) failed=$version; skip "$version" ;;
+      ''|+0-*) previous=$version previous_file=$file ;;
+      *) pending=$version ;;
+    esac
+  done
+}
+
+now='idle' message=
+status() { # STATE MESSAGE
+  now=$1 message=$2
+  {
+    printf '{"schema":1,"state":"%s","message":"%s","onTrial":%s' "$now" "$message" "$trial"
+    [ -z "$track" ] || printf ',"track":"%s","install":"%s"' "$track" "$install"
+    [ -z "$previous" ] || printf ',"previousVersion":"%s"' "$previous"
+    [ -z "$pending" ] || printf ',"pendingVersion":"%s"' "$pending"
+    [ ! -e "$run/checked" ] || printf ',"checkedAt":%s' "$(cat "$run/checked")"
+    echo '}'
+  } > "$run/update.json.new"
+  mv "$run/update.json.new" "$run/update.json"
+}
+say() { echo "canaveral-update: $*" >&2; }
+finish() { say "$2"; status "$1" "$2"; exit 0; }
+refuse() { say "refused: $*"; status failed "Refused: $*"; exit 1; }
+give_up() { say "$*"; status failed "$*"; exit 1; }
+restart() {
+  say "$1"
+  status restart-needed "$1"
+  [ "$(setting restart)" != no ] || exit 0
+  # The unit belongs to the control interface, which then can still answer.
+  if systemctl -q cat canaveral-os-restart.timer 2>/dev/null; then
+    systemctl start --no-block canaveral-os-restart.timer
+  else
+    systemctl --no-block reboot
+  fi
+  exit 0
+}
+
+# Without tries left, the boot loader takes any other release before this one.
+lower() { [ "$own" = "$boot/canaveral_$running+0-1.efi" ] || mv "$own" "$boot/canaveral_$running+0-1.efi"; }
+
+mkdir -p "$run" "$state"
 track=$(setting track)
-[ -n "$track" ] || { say "this machine follows no track, so it does not look for updates"; exit 0; }
-case $track in dev|nightly|stable) ;; *) refuse "there is no track named $track" ;; esac
+install=$(setting install)
+case $track in
+  ''|dev|nightly|stable) ;;
+  *) unknown=$track; track= ;;
+esac
+if [ -z "$install" ]; then
+  case $track in dev) install=at-once ;; nightly) install=night ;; *) install=approval ;; esac
+fi
+action=${1:-}
+exec 9> "$run/update.lock"
+case $action in
+  # Only one at a time. The next one from the timer comes soon enough.
+  '') flock -n 9 || exit 0 ;;
+  --now|--go-back) flock 9 ;;
+  --status) flock -n 9 || exit 0 ;;
+  *) sed -n '5,8p' "$0" >&2; exit 2 ;;
+esac
+look_around
+# Whatever goes wrong below, the status never stays at an action that ended.
+trap 'case $now in checking|downloading) status failed "The update stopped before it was complete." ;; esac' EXIT
+trap 'exit 1' INT TERM
+
+if [ "$action" = --go-back ]; then
+  [ -z "$pending" ] || finish failed "The previous release has already made room for release $pending."
+  [ -n "$previous" ] || finish failed "There is no previous release on this machine."
+  skip "$running"
+  lower
+  # It worked before, so it needs no tries.
+  [ "$previous_file" = "$boot/canaveral_$previous.efi" ] || mv "$previous_file" "$boot/canaveral_$previous.efi"
+  sync
+  restart "Going back to release $previous."
+fi
+[ -z "${unknown:-}" ] || refuse "there is no track with that name."
+case $install in at-once|night|approval) ;; *) install=approval; refuse "the setting for the moment of an update is not known." ;; esac
+[ -n "$track" ] || finish idle "This machine follows no track, so it does not look for updates."
+if [ "$action" = --status ]; then
+  if [ -n "$pending" ]; then finish restart-needed "Release $pending is installed and starts at the next restart."; fi
+  if [ "$trial" = true ]; then finish idle "Release $running is being tried."; fi
+  if [ -n "$failed" ]; then finish idle "Release $failed did not work on this machine, so release $running runs again."; fi
+  finish idle "This machine looks for updates soon."
+fi
+
+status checking "Looking for a newer release."
 source=$(setting source)
 [ -n "$source" ] || source=$(cat "$here/update-source")
 case $source in
-  *[!A-Za-z0-9._:/~-]*) refuse "the address of the update server is not valid" ;;
+  *[!A-Za-z0-9._:/~-]*) refuse "the address of the update server is not valid." ;;
   http://*|https://*) ;;
-  *) refuse "the address of the update server is not valid" ;;
+  *) refuse "the address of the update server is not valid." ;;
 esac
 folder=${source%/}/$(cat "$here/tracks/$track/folder")
 case $(uname -m) in aarch64) arch=arm64 ;; *) arch=x86-64 ;; esac
@@ -41,23 +155,57 @@ list=$work/list
 if ! /usr/lib/systemd/systemd-pull raw --direct --verify=signature "$folder/SHA256SUMS" - > "$list" 2> "$work/log"; then
   cat "$work/log" >&2
   if grep -q 'Signature verification failed' "$work/log"; then
-    refuse "nobody who may publish for the $track track signed the update list"
+    refuse "nobody who may publish for the $track track signed the update list."
   elif grep -q 'SHA256SUMS\.gpg failed with code 404' "$work/log"; then
-    refuse "the update list is not signed"
+    refuse "the update list is not signed."
   fi
-  say "cannot get the update list from $source"
-  exit 1
+  give_up "The update server $source did not answer. This machine keeps running release $running and asks again later."
 fi
 expires=$(sed -n 's/^[0-9a-f]\{64\}  expires-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)$/\1/p' "$list" | sort | head -n 1)
-[ -n "$expires" ] || refuse "the update list has no end date"
-[ "$(date -u +%Y%m%d)" -le "$(echo "$expires" | tr -d -)" ] || refuse "the update list was valid until $expires"
-newest=$(sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.boot-$arch\.efi\$/\1/p" "$list" | sort -V | tail -n 1)
-[ -n "$newest" ] || refuse "the update list has no release for the $track track on this kind of machine"
-if [ "$newest" = "$IMAGE_VERSION" ]; then say "release $IMAGE_VERSION is the newest"; exit 0; fi
-newer "$newest" "$IMAGE_VERSION" || refuse "release $newest is older than $IMAGE_VERSION, which runs now"
+[ -n "$expires" ] || refuse "the update list has no end date."
+[ "$(date -u +%Y%m%d)" -le "$(echo "$expires" | tr -d -)" ] || refuse "the update list was valid until $expires."
+sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.boot-$arch\.efi\$/\1/p" "$list" | sort -V > "$work/releases"
+newest=$(tail -n 1 "$work/releases")
+[ -n "$newest" ] || refuse "the update list has no release for the $track track on this kind of machine."
+date +%s > "$run/checked"
+
+# Take the newest release that is newer than this one and did not fail here.
+next=
+while read -r version; do
+  if newer "$version" "$running" && ! skipped "$version"; then next=$version; fi
+done < "$work/releases"
+older=false
+if [ -z "$next" ]; then
+  [ "$newest" != "$running" ] || finish idle "Release $running is the newest."
+  if newer "$newest" "$running"; then finish idle "Release $newest is skipped, because it failed on this machine or someone went back from it."; fi
+  [ "$(setting older)" = yes ] ||
+    finish waiting "The newest release of the $track track is $newest, older than $running. This machine waits for a newer one."
+  next=$newest older=true
+fi
 # The other slot holds the release to go back to. It has to stay until this
 # one has shown that it works.
-[ -e "/efi/EFI/Linux/canaveral_$IMAGE_VERSION.efi" ] || { say "release $IMAGE_VERSION first has to pass its own check"; exit 1; }
+[ "$trial" = false ] || finish waiting "Release $next is available. Release $running first has to pass its own check."
+
+installed=$pending
+pending=$next
+wait_with() {
+  [ "$installed" != "$next" ] || finish restart-needed "Release $next is installed and starts at the next restart."
+  finish waiting "$1"
+}
+if [ "$action" != --now ]; then
+  case $install in
+    approval) wait_with "Release $next is available and waits for approval." ;;
+    night)
+      hours=$(setting night)
+      case $hours in [0-2][0-9]-[0-2][0-9]) ;; *) hours=02-05 ;; esac
+      from=${hours%-*} to=${hours#*-} hour=$(date -u +%H)
+      if [ "$from" -lt "$to" ]; then
+        [ "$hour" -ge "$from" ] && [ "$hour" -lt "$to" ]
+      else
+        [ "$hour" -ge "$from" ] || [ "$hour" -lt "$to" ]
+      fi || wait_with "Release $next is available and is installed between $from:00 and $to:00 UTC." ;;
+  esac
+fi
 
 for transfer in "$here"/transfers/*.transfer; do
   name=${transfer##*/}
@@ -65,12 +213,22 @@ for transfer in "$here"/transfers/*.transfer; do
   case $name in
     15-driver-*)
       pack=${name#15-driver-}
-      set -- /var/lib/canaveral-os/driver-packs/canaveral-"${pack%.transfer}"_*.raw
+      set -- "$state"/driver-packs/canaveral-"${pack%.transfer}"_*.raw
       [ -e "$1" ] || continue ;;
   esac
   sed "s|{folder}|$folder/|; s|{track}|$track|" "$transfer" > "$work/definitions/$name"
 done
-say "installing release $newest of the $track track"
-/usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update "$newest" ||
-  { say "release $newest could not be installed"; exit 1; }
-say "release $newest is installed and starts at the next restart"
+say "installing release $next of the $track track"
+status downloading "Installing release $next."
+if ! /usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update "$next"; then
+  pending=
+  give_up "Release $next could not be installed. This machine keeps running release $running and tries again later."
+fi
+if [ "$older" = true ]; then
+  lower
+  sed '/^older=/d' "$settings" > "$settings.new"
+  mv "$settings.new" "$settings"
+fi
+sync
+previous=
+restart "Release $next is installed and starts at the next restart."

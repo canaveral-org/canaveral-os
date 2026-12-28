@@ -1,0 +1,11 @@
+[Unit]
+Description=Show what the updater of Canaveral OS does
+RequiresMountsFor=/var /efi
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/update --status
+
+[Install]
+WantedBy=multi-user.target

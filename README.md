@@ -6,6 +6,18 @@ The mkosi image definition lives at the repository root. The Apple silicon lab u
 
 A machine only starts and installs signed releases. The lab signs with its own keys, which it makes in its work folder. Set `CANAVERAL_OS_KEYS` to use another folder. `tools/signing/make-keys.sh make FOLDER` makes a set of keys, and `make-keys.sh replace boot|dev|stable FOLDER` replaces one. `tools/signing/sign-list.sh` signs the list of releases of a track. They need `gpg`, OpenSSL 3 or newer and Node.js. Never commit a key.
 
+A machine looks for updates itself, once it follows a track. Its choices are in `/var/lib/canaveral-os/update.conf`, one per line:
+
+| Line | Meaning |
+| -- | -- |
+| `track=dev`, `nightly` or `stable` | which releases it gets. Without this line it installs nothing |
+| `install=at-once`, `night` or `approval` | when it installs them. Normally dev does so at once, nightly at night and stable after approval |
+| `night=02-05` | the hours for `night`, in UTC |
+| `restart=no` | install, but leave the restart to someone else |
+| `older=yes` | once, go to the newest release of the track even when it is older |
+
+`systemctl start canaveral-os-update-now.service` approves the release that waits, and `canaveral-os-go-back.service` returns to the previous one. `/run/canaveral-os/update.json` says what the machine is doing. A release that does not start, hangs or fails its health check is undone by itself and then skipped.
+
 Run `./dev check` before pushing. It checks syntax and runs the image and PR description fixtures without starting a VM. Use Node.js 24 or newer with `rsync`, `jq`, `gpg` and OpenSSL 3 or newer. On Linux, put `cc` and `modinfo` on your path for the module fixture. The hosted `os-ci` check validates syntax. When a change can affect the image, it also builds the image for arm64 and x86-64, checks its size and contents, and runs the A/B trial in QEMU.
 
 Record the tested commit, commands, results and any missing boot trials in the PR. For image or boot changes, also verify the installed VM on each affected architecture before claiming readiness.
