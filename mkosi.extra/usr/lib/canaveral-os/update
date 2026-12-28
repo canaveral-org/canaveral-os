@@ -123,7 +123,12 @@ restart() {
 # Let the next start bring release $pending.
 starts_next() {
   set -- "Release $pending is installed and starts at the next restart."
-  case $action in --now|--go-back) restart "$1" ;; esac
+  case $action in
+    --now|--go-back)
+      lock_settings
+      if changed; then look_again; fi
+      restart "$1" ;;
+  esac
   finish restart-needed "$1"
 }
 
