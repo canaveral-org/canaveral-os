@@ -1085,7 +1085,7 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
       assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
-        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=0', 'virtio-net-pci,netdev=lan,mac=' + mac]);
+        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=1', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
       assert.equal(start(node).stdout, result.stdout);
@@ -1351,8 +1351,18 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   assert.equal(status, 0);
   assert.equal(stdout, 'settle --timeout=30\n');
   for (const screen of ['console', 'tty0']) {
-    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS\./);
+    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS,[^]*type canaveral\.disk=usb /m);
   }
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
+
+  // With the USB disk chosen, another USB disk can have only the EFI partition.
+  rmSync(join(dir, 'sysrq'));
+  write('data/b259:1', 'S:canaveral/esp\n');
+  assert.equal(start().stdout, 'settle --timeout=30\n');
+  assert.ok(!existsSync(join(dir, 'sysrq')));
+  write('data/b8:4', 'S:canaveral/esp\n');
+  assert.equal(start().stdout, 'settle --timeout=30\n');
+  assert.match(readFileSync(join(dir, 'tty0'), 'utf8'), /^\ncanaveral: two disks have a boot partition named esp,/);
   assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 
   // The disk of a USB stick comes after the stick itself.
