@@ -179,7 +179,7 @@ half() { # half FILE private|public, in hexadecimal
     tail -c 32 | od -An -v -tx1 | tr -d ' \n'
 }
 for who in machine operator stranger; do openssl genpkey -algorithm ed25519 -out "$dir/$who.pem"; done
-machine=$(run "cat /var/lib/canaveral-os/machine-id 2>/dev/null || cat /proc/sys/kernel/random/uuid | tr -d '-' | tee /var/lib/canaveral-os/machine-id" | tr -d '\r')
+machine=$(run "cat /var/lib/canaveral-os/machine-id 2>/dev/null || { tr -d '-' < /proc/sys/kernel/random/uuid > /var/lib/canaveral-os/machine-id && cat /var/lib/canaveral-os/machine-id; }" | tr -d '\r')
 known=$(openssl pkey -in "$dir/operator.pem" -pubout -outform DER | tail -c 32 | base64)
 keys=/run/operator/.local/state/canaveral-core/machines
 saved() { # saved MACHINE-ID OPERATOR, the keys that the CLI uses from now on
