@@ -115,6 +115,18 @@ DefaultDependencies=no
 Type=oneshot
 ExecStart=/usr/bin/systemctl --force reboot
 `);
+// The checked system partition needs its driver first. When it can't be opened,
+// restart at once instead of waiting for it.
+const early = (path, text) => {
+  mkdirSync(dirname(join(initrd, path)), { recursive: true });
+  writeFileSync(join(initrd, path), text);
+};
+early('usr/lib/modules-load.d/root.conf', 'dm-verity\n');
+early('usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf', `[Unit]
+After=systemd-modules-load.service
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+`);
 mkdirSync(join(artifacts, 'io.mkosi.initrd'), { recursive: true });
 execFileSync('sh', ['-euc', `cd "$1"; find . -mindepth 1 -print0 | LC_ALL=C sort -z |
   cpio --create --null --format=newc --reproducible --renumber-inodes --owner=0:0 --quiet > "$2/core.cpio"
