@@ -1305,7 +1305,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
 test('a machine with two copies of the same disk waits until one is gone', t => {
   const { dir, write } = fixture(t);
   write('one-disk', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/one-disk', import.meta.url), 'utf8')
-    .replaceAll('/run/udev/data', './data').replaceAll('/dev/', './').replace('/proc/sysrq-trigger', './sysrq'));
+    .replaceAll('/run/udev/data', './data').replaceAll('/dev/', './').replaceAll('/sys/', './sys/').replace('/proc/sysrq-trigger', './sysrq'));
   write('udevadm', '#!/bin/sh\necho "$*"\n', 0o755);
   write('sleep', '#!/bin/sh\nrm data/b8:4\n', 0o755);
   const start = () => spawnSync('sh', ['one-disk'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
@@ -1322,6 +1322,15 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   for (const screen of ['console', 'tty0']) {
     assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS\./);
   }
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
+
+  // The disk of a USB stick comes after the stick itself.
+  rmSync(join(dir, 'sysrq'));
+  const stick = 'sys/bus/usb/drivers/usb-storage/2-1:1.0';
+  write(`${stick}/driver`);
+  write('late', own);
+  write('sleep', `#!/bin/sh\nif [ -e late ]; then mkdir -p ${stick}/host6/target6:0:0/6:0:0:0/block/sda; mv late data/b8:4; else rm data/b8:4; fi\n`, 0o755);
+  assert.equal(start().stdout, 'settle --timeout=30\nsettle --timeout=30\n');
   assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 });
 

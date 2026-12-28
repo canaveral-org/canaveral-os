@@ -3,7 +3,21 @@
 # machine could then take its state from either one. Wait until one is gone, and
 # restart, because the system partition may have been on that one.
 set -u
+# A USB stick gets its disk a moment after the system finds the stick.
+usb_without_disk() {
+  for usb in /sys/bus/usb/drivers/usb-storage/*:* /sys/bus/usb/drivers/uas/*:*; do
+    [ -e "$usb" ] || continue
+    set -- "$usb"/host*/target*/*/block/*
+    [ -e "$1" ] || return 0
+  done
+  return 1
+}
 udevadm settle --timeout=30
+for _ in 1 2 3 4 5; do
+  usb_without_disk || break
+  sleep 1
+  udevadm settle --timeout=30
+done
 state_partitions() { grep -lx 'S:canaveral/canaveral-var' /run/udev/data/b* 2>/dev/null; }
 several() { [ "$(state_partitions | grep -c .)" -gt 1 ]; }
 several || exit 0
