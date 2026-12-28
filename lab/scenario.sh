@@ -39,7 +39,7 @@ for part in 1 2 3 4; do sfdisk -q --part-uuid "$dir/other.raw" "$part" "$(cat /p
 # QEMU's monitor resets the machine and presses its power button. Only the owner may use it.
 mkdir -m 700 "$dir/monitor"
 node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
-  -drive "if=none,id=other,format=raw,file=$dir/other.raw" -device virtio-blk-pci,drive=other,bootindex=1 \
+  -drive "if=none,id=other,format=raw,file=$dir/other.raw" -device virtio-blk-pci,drive=other,bootindex=2 \
   -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 booted 1 0
 check_disk() {
@@ -178,5 +178,27 @@ for _ in $(seq 180); do
 done
 [ ! -f "$dir/qemu.pid" ] || die "the power button does not turn the machine off"
 echo "ok: the power button turns the machine off"
+
+step "8. start with a USB stick that holds the same copy as the disk"
+before=$(sha256sum < "$dir/disk.raw")
+cp --sparse=always "$releases/1/canaveral_1.raw" "$dir/stick.raw"
+rm -f "$dir"/serial.* "$dir/monitor/sock"
+node_start "$node" -device qemu-xhci -drive "if=none,id=stick,format=raw,file=$dir/stick.raw" \
+  -device usb-storage,drive=stick,bootindex=0 -monitor "unix:$dir/monitor/sock,server=on,wait=off"
+node_wait "$node" "type canaveral.disk=usb and a space" 0 600 || die "the machine does not say that it cannot tell the disks apart"
+off=$(log_size "$node"); echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+# Do what the message says. The boot menu only shows when a key is pressed in time.
+keys() { printf "$1" | socat -t 0.3 - "UNIX-CONNECT:$dir/serial.sock" >/dev/null; }
+for _ in $(seq 400); do
+  keys ' '
+  node_log "$node" "$off" | grep -a -q "Reboot Into Firmware\|Canaveral OS" && break
+done
+keys e; sleep 2; keys 'canaveral.disk=usb '; sleep 2; keys '\r'
+node_wait "$node" "Kernel command line: canaveral.disk=usb root=" "$off" 120 || die "the boot menu did not take the choice"
+booted 1 "$off"
+out=$(run "for m in / /var /efi; do ls \$m >/dev/null; d=\$(findmnt -rn -o SOURCE -t erofs,ext4,vfat \$m); readlink -f /sys/class/block/\${d##*/}; done")
+[ "$(printf '%s\n' "$out" | grep -c '/usb[0-9]*/')" = 3 ] || die "the system also uses the other disk: $out"
+[ "$before" = "$(sha256sum < "$dir/disk.raw")" ] || die "the start from the stick changed the disk"
+echo "ok: the choice in the boot menu starts from the stick only"
 
 step "PASS"

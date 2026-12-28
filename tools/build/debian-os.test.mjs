@@ -1085,7 +1085,7 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
       assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
-        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=0', 'virtio-net-pci,netdev=lan,mac=' + mac]);
+        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=1', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
       assert.equal(start(node).stdout, result.stdout);

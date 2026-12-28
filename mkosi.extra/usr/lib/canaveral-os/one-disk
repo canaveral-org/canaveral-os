@@ -29,7 +29,7 @@ while several; do
       '  To use the USB stick, for example because an install was cut off and the' \
       '  built-in disk is only half written: restart, hold the space bar until the' \
       '  boot menu shows, press e, type canaveral.disk=usb and a space, and press' \
-      '  Enter. That does not change the built-in disk.' >"$screen"
+      '  Enter. Canaveral OS then does not write to the built-in disk.' >"$screen"
   done 2>/dev/null
   sleep 10
 done
