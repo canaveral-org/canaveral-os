@@ -31,6 +31,8 @@ $2"
 }
 # Wait for release VERSION to pass its probe after byte OFFSET, then for the shell.
 # It turns the echo off: a busy console prints it late, in the middle of output.
+# Kernel messages below an error stay in the journal from then on, because one
+# can land in the middle of the marker that run() waits for.
 booted() {
   boot_probe "$1" "$2"
   boot_console "$1"
@@ -43,7 +45,7 @@ boot_probe() {
 }
 boot_console() {
   booted_end=$(( $(date +%s) + 120 ))
-  until run "stty -echo" 10 >/dev/null 2>&1; do
+  until run "stty -echo && echo 4 > /proc/sys/kernel/printk" 10 >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$booted_end" ] || die "no shell on release $1"
     # A line that arrived in part can leave the shell waiting for a closing
     # quote. Ctrl-C ends that, and there is nothing else to interrupt yet.
