@@ -1280,26 +1280,57 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
     .replaceAll('/var/lib/extensions', './extensions')
     .replaceAll('/usr/lib/extension-release.d', './active')
-    .replaceAll('/usr/lib/systemd/systemd-bless-boot', './bless-boot')
+    .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('>/dev/console', '>&1'));
   write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac\n', 0o755);
-  write('bless-boot', '#!/bin/sh\necho "$TRIAL"\n', 0o755);
-  const boot = trial => {
+  const boot = file => {
+    rmSync(join(dir, 'boot'), { recursive: true, force: true });
+    write(`boot/${file}`);
     const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
-      env: { PATH: dir + ':' + process.env.PATH, TRIAL: trial } });
+      env: { PATH: dir + ':' + process.env.PATH } });
     return [status, stdout];
   };
   const ok = 'canaveral-health: OK release 2\n';
-  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
   // Other add-ons have their own versions.
   write('extensions/canaveral-containerd_2.1.raw');
-  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
   write('extensions/canaveral-network_1.raw');
-  assert.deepEqual(boot('indeterminate'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
-  assert.deepEqual(boot('good'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
+  assert.deepEqual(boot('canaveral_2.efi'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
-  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
+});
+
+test('a driver pack loads only when it is the one built with this release', t => {
+  const { dir, write } = fixture(t);
+  write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/usr/lib/canaveral-os/', './')
+    .replaceAll('/var/lib/extensions', './extensions').replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
+  const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
+  write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
+  const pack = (name, text = name) => write(`extensions/${name}.raw`, text);
+  const check = () => {
+    const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    assert.equal(stderr, stdout);
+    const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
+    return [stdout, hidden];
+  };
+  assert.deepEqual(check(), ['', []]);
+  pack('canaveral-network_2');
+  pack('canaveral-storage_2', 'canaveral-storage_X');
+  // Other releases and other add-ons are not this release's to judge.
+  pack('canaveral-network_1', 'damaged');
+  pack('canaveral-containerd_2', 'damaged');
+  const files = readdirSync(join(dir, 'extensions'));
+  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n',
+    ['canaveral-network_1', 'canaveral-storage_2']]);
+  // The files stay, so the next update still knows which packs to fetch.
+  assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
+  pack('canaveral-storage_2');
+  assert.deepEqual(check(), ['', ['canaveral-network_1']]);
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {
@@ -1308,6 +1339,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
     .replaceAll('/var/lib/canaveral-core', './state')
     .replaceAll('>/dev/console', '>&1')
+    .replaceAll('/efi/EFI/Linux', './boot')
     .replace('/usr/lib/canaveral-os/break-health', './break-health');
   write('health', probe);
   write('findmnt', [
@@ -1352,4 +1384,16 @@ test('the core probe checks the installed role before blessing a boot', t => {
   expectBoot(worker, false);
   expectBoot(control, true);
   expectBoot({ ...control, raftRunning: false }, false);
+
+  // Only a new release restarts the machine, also when nothing tells its state.
+  for (const [file, code] of [['canaveral_2+2-1.efi', 1], ['canaveral_2+0-3.efi', 1], ['canaveral_1.efi', 1], ['canaveral_2.efi', 0]]) {
+    rmSync(join(dir, 'boot'), { recursive: true, force: true });
+    write(`boot/${file}`);
+    const { status, stdout, stderr } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
+      env: { CANAVERAL_HEALTH_CORE: '1', PATH: dir + ':' + process.env.PATH, STATUS: '{}', RESULT: '1' } });
+    assert.equal(status, code, file);
+    assert.equal(stdout, 'canaveral-health: FAIL: canaverald did not reach its installed role\n' +
+      (code ? '' : 'canaveral-health: this release is not on trial, so the machine stays up\n'));
+    assert.equal(stderr, stdout);
+  }
 });
