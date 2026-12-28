@@ -43,6 +43,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# These calls can open sockets that the limits above do not see.
+SystemCallFilter=~@aio
 LimitCORE=0
 MemoryMax=64M
 TasksMax=16
