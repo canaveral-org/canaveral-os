@@ -187,20 +187,19 @@ node_start "$node" -device qemu-xhci -drive "if=none,id=stick,format=raw,file=$d
   -device usb-storage,drive=stick,bootindex=0 -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 node_wait "$node" "type canaveral.disk=usb and a space" 0 600 || die "the machine does not say that it cannot tell the disks apart"
 off=$(log_size "$node")
-# Do what the message says. The boot menu only shows when a key is pressed in
-# time, so press it from the moment of the restart.
-echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null &
-keys() { printf "$1" | socat -t "${2:-3}" - "UNIX-CONNECT:$dir/serial.sock" >/dev/null; }
-menu() { node_log "$node" "$off" | grep -a -q "Reboot Into Firmware"; }
-for _ in $(seq 400); do
-  keys ' ' 0.3
-  if menu || node_log "$node" "$off" | grep -a -q "Linux version"; then break; fi
+# Do what the message says. The boot loader looks for a key for only 0.1 seconds,
+# so hold the space bar like a keyboard does, which repeats the key.
+rm -f "$dir/release"
+while [ ! -e "$dir/release" ]; do printf ' '; sleep 0.03; done | socat -t 1 - "UNIX-CONNECT:$dir/serial.sock" >/dev/null &
+echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+node_wait "$node" "Reboot Into Firmware" "$off" 120 || { touch "$dir/release"; die "the boot menu does not show"; }
+touch "$dir/release"; sleep 3
+for keys in e 'canaveral.disk=usb ' '\r'; do
+  printf "$keys" | socat -t 3 - "UNIX-CONNECT:$dir/serial.sock" >/dev/null
 done
-menu || die "the boot menu does not show"
-keys e; keys 'canaveral.disk=usb '; keys '\r'
-node_wait "$node" "Kernel command line: canaveral.disk=usb root=" "$off" 120 || die "the boot menu did not take the choice"
+node_wait "$node" "Kernel command line: *canaveral.disk=usb root=" "$off" 120 || die "the boot menu did not take the choice"
 booted 1 "$off"
-out=$(run "for m in / /var /efi; do ls \$m >/dev/null; d=\$(findmnt -rn -o SOURCE -t erofs,ext4,vfat \$m); readlink -f /sys/class/block/\${d##*/}; done")
+out=$(run "for m in / /var /efi; do ls \$m >/dev/null; d=\$(findmnt -rn -o SOURCE -t erofs,ext4,vfat \$m); (cd /sys/class/block/\${d##*/} && pwd -P); done") || die "cannot tell which disks the system uses: $out"
 [ "$(printf '%s\n' "$out" | grep -c '/usb[0-9]*/')" = 3 ] || die "the system also uses the other disk: $out"
 [ "$before" = "$(sha256sum < "$dir/disk.raw")" ] || die "the start from the stick changed the disk"
 echo "ok: the choice in the boot menu starts from the stick only"
