@@ -165,18 +165,4 @@ done
 [ ! -f "$dir/qemu.pid" ] || die "the power button does not turn the machine off"
 echo "ok: the power button turns the machine off"
 
-step "7. press the power button"
-# The journal writes to the console itself. A reader of it would be stopped first.
-run "mkdir -p /run/systemd/journald.conf.d && printf '[Journal]\nForwardToConsole=yes\n' > /run/systemd/journald.conf.d/console.conf && systemctl restart systemd-journald.service" ||
-  die "cannot show the log on the console"
-off=$(log_size "$node")
-echo system_powerdown | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
-node_wait "$node" "Power key pressed" "$off" 60 || die "the system does not notice the power button"
-for _ in $(seq 180); do
-  [ -f "$dir/qemu.pid" ] || break
-  sleep 1
-done
-[ ! -f "$dir/qemu.pid" ] || die "the power button does not turn the machine off"
-echo "ok: the power button turns the machine off"
-
 step "PASS"
