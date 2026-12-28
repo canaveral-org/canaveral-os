@@ -1303,6 +1303,36 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
 });
 
+test('a driver pack loads only when it is the one built with this release', t => {
+  const { dir, write } = fixture(t);
+  write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/usr/lib/canaveral-os/', './')
+    .replaceAll('/var/lib/extensions', './extensions').replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
+  const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
+  write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
+  const pack = (name, text = name) => write(`extensions/${name}.raw`, text);
+  const check = () => {
+    const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    assert.equal(stderr, stdout);
+    const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
+    return [stdout, hidden];
+  };
+  assert.deepEqual(check(), ['', []]);
+  pack('canaveral-network_2');
+  pack('canaveral-storage_2', 'canaveral-storage_X');
+  // Other releases and other add-ons are not this release's to judge.
+  pack('canaveral-network_1', 'damaged');
+  pack('canaveral-containerd_2', 'damaged');
+  const files = readdirSync(join(dir, 'extensions'));
+  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n',
+    ['canaveral-network_1', 'canaveral-storage_2']]);
+  // The files stay, so the next update still knows which packs to fetch.
+  assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
+  pack('canaveral-storage_2');
+  assert.deepEqual(check(), ['', ['canaveral-network_1']]);
+});
+
 test('the core probe checks the installed role before blessing a boot', t => {
   const { dir, write } = fixture(t);
   const probe = readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')

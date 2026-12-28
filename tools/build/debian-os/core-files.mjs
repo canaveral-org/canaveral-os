@@ -43,6 +43,7 @@ const rules = [
   [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1)\.[a-z]+)$/, 'run', 'System bus access rules'],
 
   // Drivers.
+  [program('sha256sum', 'cut', 'mkdir', 'rm'), 'start', 'Check the driver packs'],
   [program('udevadm', 'kmod', 'modprobe', 'lsmod'), 'start', 'Find hardware and load its drivers'],
   [/^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//, 'start', 'Driver settings'],
   [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|input-id|persistent-storage|serial|infiniband)|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, find the power button, and load drivers'],
@@ -58,7 +59,7 @@ const rules = [
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
-  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Decides whether a new release works'],
+  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Decides whether a new release works, and which driver packs load'],
   [service('systemd-resolved'), 'run', 'DNS servers of the network'],
   [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
   [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
@@ -76,7 +77,7 @@ const rules = [
   // The health check is a shell script, and the lab types commands on the
   // serial console. A product image drops the console.
   [program('sh', 'dash', 'bash', 'findmnt', 'grep', 'sed', 'seq', 'sleep', 'cat', 'ls'), 'update', 'Health check of a new release, and the lab console'],
-  [program('cp', 'cut', 'date', 'dd', 'df', 'env', 'head', 'id', 'ln', 'mkdir', 'mv', 'rm', 'sha256sum', 'sort', 'stat', 'stty', 'sync', 'tail', 'touch', 'tr', 'uname', 'wc'), 'update', 'Lab console, to prove updates and rollback'],
+  [program('cp', 'date', 'dd', 'df', 'env', 'head', 'id', 'ln', 'mv', 'sort', 'stat', 'stty', 'sync', 'tail', 'touch', 'tr', 'uname', 'wc'), 'update', 'Lab console, to prove updates and rollback'],
 
   [/^\/usr\/share\/(?:doc\/[^/]+(?:\/copyright)?|common-licenses\/[^/]+)$/, 'start', 'License texts of the shipped packages'],
 ];

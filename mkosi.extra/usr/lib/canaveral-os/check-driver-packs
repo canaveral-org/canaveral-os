@@ -1,0 +1,27 @@
+#!/bin/sh
+# systemd-sysext loads no extension at all when it cannot read one of them. So
+# before it starts, hide each driver pack that is not exactly the one that was
+# built with this release. An empty directory with its name does that until the
+# next start. The file stays, and the next update brings the pack of its release.
+set -eu
+# shellcheck source=/dev/null
+. /usr/lib/os-release
+for name in network storage wifi; do
+  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
+    [ -e "$pack" ] || continue
+    id=${pack##*/}
+    id=${id%.raw}
+    digest=$(sha256sum < "$pack" | cut -d " " -f 1)
+    if grep -Fqx "$digest  $id.raw" /usr/lib/canaveral-os/driver-packs.sha256; then
+      rm -rf "/run/extensions/$id"
+      continue
+    fi
+    mkdir -p "/run/extensions/$id"
+    if [ "$id" = "canaveral-${name}_$IMAGE_VERSION" ]; then
+      warning="canaveral-driver-packs: warning: $id is damaged and set aside"
+      echo "$warning" >&2
+      # Not every machine has the console.
+      echo "$warning" >/dev/console || true
+    fi
+  done
+done
