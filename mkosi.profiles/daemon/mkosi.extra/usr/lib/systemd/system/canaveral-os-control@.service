@@ -1,0 +1,40 @@
+[Unit]
+Description=One request of canaverald to the system
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/canaveral-core/canaverald --machine-control
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=10s
+# canaverald asks for the status every few seconds.
+LogLevelMax=notice
+# The service manager takes orders from root only. Nothing here needs more.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/run/canaveral-os
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+LimitCORE=0
+MemoryMax=64M
+TasksMax=16
