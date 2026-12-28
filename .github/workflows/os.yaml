@@ -81,6 +81,7 @@ jobs:
         run: |
           sh lab/build.sh 3 --broken
           sh lab/scenario.sh
+          sh lab/install-scenario.sh
       - name: Try to get around the signatures, and replace the keys
         if: matrix.trial == 'signing'
         run: |

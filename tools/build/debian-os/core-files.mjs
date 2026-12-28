@@ -26,8 +26,11 @@ const rules = [
   [/^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/ld\.so\.conf\.d\//, 'start', 'Release name and library locations'],
   [/^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu)?\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/, 'start', 'Dynamic loader, and the unwinder that the C library loads by name'],
   [/^\/etc\/(?:passwd|group|shadow|gshadow|nsswitch\.conf|host\.conf|machine-id|fstab|mtab)$/, 'start', 'System accounts, name lookups and mounts'],
-  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-core|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
+  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-core|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
   [/^\/usr\/lib\/sysctl\.d\//, 'start', 'Kernel settings'],
+
+  [/^\/usr\/bin\/systemd-repart$|^\/usr\/lib\/repart\.d\/30-var\.conf$/, 'start', 'Give the state partition the rest of the disk'],
+  [service('systemd-growfs'), 'start', 'Give the state partition the rest of the disk'],
 
   // Service management and logs.
   [service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-remount-fs', 'systemd-sysctl',
@@ -35,12 +38,12 @@ const rules = [
   [service('systemd-logind'), 'start', 'Clean shutdown from the power button'],
   [service('systemd-modules-load', 'systemd-udevd'), 'start', 'Load drivers for the hardware that is present'],
   [/^\/usr\/lib\/systemd\/system-generators\/systemd-(?:fstab|getty|run|debug)-generator$/, 'start', 'Mounts from fstab and services from the kernel command line'],
-  [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
+  [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved|timesyncd)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
   [/^\/usr\/lib\/systemd\/system\//, 'start', 'Services of the kept programs'],
   [program('systemctl', 'journalctl', 'systemd-tmpfiles', 'systemd-sysusers', 'systemd-machine-id-setup'), 'start', 'Service control, logs and first-boot setup'],
   [program('mount', 'umount', 'losetup', 'fsck', 'fsck.fat', 'fsck.vfat', 'sulogin'), 'start', 'Mount and check file systems'],
   [program('dbus-daemon'), 'run', 'System bus between the service manager and Canaveral'],
-  [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1)\.[a-z]+)$/, 'run', 'System bus access rules'],
+  [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1|timesync1)\.[a-z]+)$/, 'run', 'System bus access rules'],
 
   // Drivers.
   [program('sha256sum', 'cut', 'mkdir', 'rm'), 'start', 'Check the driver packs'],
@@ -62,6 +65,10 @@ const rules = [
   [service('systemd-networkd', 'systemd-networkd-wait-online', 'systemd-network-generator'), 'network', 'Network setup'],
   [program('networkctl'), 'network', 'Network setup'],
   [/^\/usr\/lib\/systemd\/network\/(?:80-canaveral-dhcp\.network|(?:73-usb-net-by-mac|99-default)\.link)$/, 'network', 'Automatic addresses and stable port names'],
+
+  [service('systemd-timesyncd', 'systemd-time-wait-sync'), 'network', 'Set the clock, which certificates and signed updates depend on'],
+  [/^\/usr\/lib\/systemd\/ntp-units\.d\/80-systemd-timesync\.list$/, 'network', 'Set the clock'],
+  [program('timeout'), 'network', 'Wait for the right time no longer than necessary'],
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
