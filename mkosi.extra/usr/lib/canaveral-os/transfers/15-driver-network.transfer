@@ -10,7 +10,7 @@ MatchPattern=canaveral-{track}_@v.network-%a.raw
 
 [Target]
 Type=regular-file
-Path=/var/lib/extensions
+Path=/var/lib/canaveral-os/driver-packs
 MatchPattern=canaveral-network_@v.raw
 Mode=0444
 InstancesMax=2

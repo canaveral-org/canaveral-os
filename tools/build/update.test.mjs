@@ -62,7 +62,7 @@ test('a machine installs the newest release of its own track and architecture', 
   list('canaveral-dev_20261227.4.boot-x86-64.efi', 'canaveral-dev_20261227.10.boot-x86-64.efi',
     'canaveral-dev_20261227.9.boot-x86-64.efi', 'canaveral-dev_20261228.1.boot-arm64.efi',
     'canaveral-nightly_20261229.1.boot-x86-64.efi', 'canaveral-dev_20261230.1.root-x86-64.raw', future);
-  write('var/extensions/canaveral-network_20261227.4.raw');
+  write('var/canaveral-os/driver-packs/canaveral-network_20261227.4.raw');
   const result = update();
   assert.deepEqual([result.status, result.installs], [0, '20261227.10'], result.says);
   assert.match(result.says, /release 20261227\.10 is installed and starts at the next restart/);

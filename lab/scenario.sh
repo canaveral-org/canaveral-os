@@ -66,7 +66,7 @@ step "2. install the network and storage driver packs"
 publish 1
 for name in network storage; do
   pack=$(basename "$(track_folder dev)")/canaveral-dev_1.$name-$lab_arch.raw
-  run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:$mirror_port/$pack /var/lib/extensions/canaveral-${name}_1.raw" ||
+  run "mkdir -p /var/lib/canaveral-os/driver-packs && /usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:$mirror_port/$pack /var/lib/canaveral-os/driver-packs/canaveral-${name}_1.raw" ||
     die "cannot download the $name pack"
 done
 try_update || die "the machine cannot compare its release with the newest one: $update_out"
@@ -76,7 +76,7 @@ run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && 
 adapters=2
 check_lease
 check_pack() {
-  out=$(run "ls -1 /usr/lib/extension-release.d /var/lib/extensions; ls -l /sys/class/net/e*/device/driver")
+  out=$(run "ls -1 /usr/lib/extension-release.d /var/lib/canaveral-os/driver-packs; ls -l /sys/class/net/e*/device/driver")
   echo "$out"
   expect "the pack of release $1 is active" "$out" "extension-release.canaveral-network_$1\$"
   [ "$(printf '%s\n' "$out" | grep -c extension-release.canaveral-network)" = 1 ] || die "more than one network pack is active"
@@ -87,7 +87,7 @@ check_pack 1
 
 step "3. restart with a damaged driver pack"
 # The new file replaces the old one, because the running system still reads that.
-run "(cd /var/lib && { head -c 4096 /dev/zero; tail -c +4097 extensions/canaveral-network_1.raw; } > damaged && mv damaged extensions/canaveral-network_1.raw && sync)" >/dev/null ||
+run "(cd /var/lib/canaveral-os/driver-packs && { head -c 4096 /dev/zero; tail -c +4097 canaveral-network_1.raw; } > damaged && mv damaged canaveral-network_1.raw && sync)" >/dev/null ||
   die "cannot damage the driver pack"
 reboot_node; off=$reboot_off
 booted 1 "$off"
@@ -108,7 +108,7 @@ publish 2
 update
 out=$(run "ls /efi/EFI/Linux")
 expect "release 2 staged with 3 tries" "$out" 'canaveral_2+3-0\.efi'
-run "mv /efi/EFI/Linux/canaveral_2+3-0.efi /efi/EFI/Linux/canaveral_2+1-0.efi && (cd /var/lib && mv extensions/canaveral-network_2.raw extensions/canaveral-storage_2.raw . && cp canaveral-storage_2.raw extensions/ && dd if=/dev/zero of=extensions/canaveral-storage_2.raw bs=4096 seek=1000 count=1 conv=notrunc && sync)" >/dev/null ||
+run "mv /efi/EFI/Linux/canaveral_2+3-0.efi /efi/EFI/Linux/canaveral_2+1-0.efi && (cd /var/lib && mv canaveral-os/driver-packs/canaveral-network_2.raw canaveral-os/driver-packs/canaveral-storage_2.raw . && cp canaveral-storage_2.raw canaveral-os/driver-packs/ && dd if=/dev/zero of=canaveral-os/driver-packs/canaveral-storage_2.raw bs=4096 seek=1000 count=1 conv=notrunc && sync)" >/dev/null ||
   die "the update brought no new copy of the damaged pack"
 reboot_node; off=$reboot_off
 node_wait "$node" "canaveral-health: FAIL: driver pack network is not active" "$off" 900 || die "release 2 started without its driver pack"
@@ -116,7 +116,7 @@ booted 1 "$off"
 expect "damage in the middle of a pack is noticed" "$(node_log "$node" "$off")" "canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside"
 out=$(run "ls /efi/EFI/Linux")
 expect "a release without its pack falls back" "$out" 'canaveral_2+0-1\.efi'
-run "mv /efi/EFI/Linux/canaveral_2+0-1.efi /efi/EFI/Linux/canaveral_2+3-0.efi && mv /var/lib/canaveral-network_2.raw /var/lib/canaveral-storage_2.raw /var/lib/extensions/ && sync" >/dev/null ||
+run "mv /efi/EFI/Linux/canaveral_2+0-1.efi /efi/EFI/Linux/canaveral_2+3-0.efi && mv /var/lib/canaveral-network_2.raw /var/lib/canaveral-storage_2.raw /var/lib/canaveral-os/driver-packs/ && sync" >/dev/null ||
   die "cannot put the driver packs back"
 reboot_node; off=$reboot_off
 booted 2 "$off"

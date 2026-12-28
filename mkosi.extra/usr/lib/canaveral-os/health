@@ -33,7 +33,7 @@ cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the sy
 # cannot use them may lack its network, so it falls back. A release that already
 # worked has nothing to fall back to and stays up.
 for name in network storage wifi; do
-  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
+  for pack in /var/lib/canaveral-os/driver-packs/canaveral-"$name"_*.raw; do
     [ -e "$pack" ] || continue
     [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
     if on_trial; then fail "driver pack $name is not active"; fi

@@ -51,10 +51,14 @@ test('a set of keys keeps what must stay offline apart, and a replaced key gets 
   assert.equal(boot().verify(root.publicKey), true);
   // The firmware of a machine trusts the root, so it notices nothing.
   assert.equal(readFileSync(join(dir, 'keys/image/efi/loader/keys/auto/db.auth'), 'hex'), before[1]);
+  const old = read('keys/list-dev.key');
   make('replace', 'dev', 'keys');
   assert.deepEqual(trust(), { dev: ['dev-2', 'key 4, key 1'], nightly: ['nightly-2', 'key 4, key 1'], stable: ['stable-1', 'key 3, key 1'] });
   make('replace', 'stable', 'keys');
   assert.deepEqual(trust().stable, ['stable-2', 'key 5, key 1']);
+  // The old key still has to sign the last list of its folder.
+  assert.equal(read('keys/list-dev-1.key'), old);
+  assert.notEqual(read('keys/list-dev.key'), old);
 
   assert.notEqual(run('make-keys.sh', 'make', 'keys').status, 0);
   for (const args of [[], ['make'], ['replace', 'keys'], ['replace', 'root', 'keys'], ['make', 'a', 'b']]) {

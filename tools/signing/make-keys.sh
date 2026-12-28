@@ -13,6 +13,8 @@
 #   list-dev.key            signs the update lists of the dev and nightly tracks
 #   list-stable.key         signs the update list of the stable track
 #   image/                  the public parts, which go into the image
+#
+# A replaced list key stays, as list-dev-1.key, to sign the last list of its folder.
 set -eu
 umask 077
 action=${1:-}; [ $# -eq 0 ] || shift
@@ -40,7 +42,6 @@ boot_key() {
     -CA "$dir/offline/boot-root.crt" -CAkey "$dir/offline/boot-root.key" -out "$dir/boot.crt"
 }
 list_key() { # NAME FILE
-  rm -f "$2.key" "$2.gpg"
   gpg --batch --quiet --passphrase '' --quick-gen-key "Canaveral OS $1" ed25519 sign never
   gpg --batch --quiet --armor --export-secret-keys "=Canaveral OS $1" > "$2.key"
   gpg --batch --quiet --export "=Canaveral OS $1" > "$2.gpg"
@@ -73,10 +74,12 @@ make:)
 replace:boot) boot_key ;;
 replace:dev)
   next=$(($(number dev) + 1))
+  mv "$dir/list-dev.key" "$dir/list-dev-$(number dev).key"
   list_key 'dev update list' "$dir/list-dev"
   track dev dev "$next"; track nightly dev "$next" ;;
 replace:stable)
   next=$(($(number stable) + 1))
+  mv "$dir/list-stable.key" "$dir/list-stable-$(number stable).key"
   list_key 'stable update list' "$dir/list-stable"
   track stable stable "$next" ;;
 esac

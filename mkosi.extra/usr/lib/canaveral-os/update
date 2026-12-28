@@ -65,7 +65,7 @@ for transfer in "$here"/transfers/*.transfer; do
   case $name in
     15-driver-*)
       pack=${name#15-driver-}
-      set -- /var/lib/extensions/canaveral-"${pack%.transfer}"_*.raw
+      set -- /var/lib/canaveral-os/driver-packs/canaveral-"${pack%.transfer}"_*.raw
       [ -e "$1" ] || continue ;;
   esac
   sed "s|{folder}|$folder/|; s|{track}|$track|" "$transfer" > "$work/definitions/$name"

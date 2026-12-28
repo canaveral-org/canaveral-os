@@ -1330,7 +1330,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   const { dir, write } = fixture(t);
   write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
-    .replaceAll('/var/lib/extensions', './extensions')
+    .replaceAll('/var/lib/canaveral-os/driver-packs', './extensions')
     .replaceAll('/usr/lib/extension-release.d', './active')
     .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('>/dev/console', '>&1')
@@ -1358,34 +1358,36 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: the system partition is damaged or was changed\n']);
 });
 
-test('a driver pack loads only when it is the one built with this release', t => {
+test('only the driver packs built with this release load', t => {
   const { dir, write } = fixture(t);
   write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
-    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/usr/lib/canaveral-os/', './')
-    .replaceAll('/var/lib/extensions', './extensions').replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
+    .replaceAll('/usr/lib/canaveral-os/', './').replace('packs=/var/lib/canaveral-os/driver-packs', `packs=${dir}/packs`)
+    .replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
   const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
   write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
-  const pack = (name, text = name) => write(`extensions/${name}.raw`, text);
+  const pack = (name, text = name) => write(`packs/${name}.raw`, text);
   const check = () => {
     const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
     assert.equal(status, 0, stderr);
     assert.equal(stderr, stdout);
-    const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
-    return [stdout, hidden];
+    return [stdout, readdirSync(join(dir, 'run/extensions')).sort()];
   };
   assert.deepEqual(check(), ['', []]);
   pack('canaveral-network_2');
   pack('canaveral-storage_2', 'canaveral-storage_X');
-  // Other releases and other add-ons are not this release's to judge.
-  pack('canaveral-network_1', 'damaged');
-  pack('canaveral-containerd_2', 'damaged');
-  const files = readdirSync(join(dir, 'extensions'));
-  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n',
-    ['canaveral-network_1', 'canaveral-storage_2']]);
+  pack('canaveral-network_1');
+  // Someone with the disk in hand can add any file, also with a clever name.
+  pack('canaveral-evil_2');
+  pack('canaveral-network_3\n' + line('canaveral-network_2').slice(0, -5), 'evil');
+  write('packs/evil/usr/lib/evil');
+  write('run/extensions/evil/usr/lib/evil');
+  const files = readdirSync(join(dir, 'packs'));
+  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n', ['canaveral-network_2.raw']]);
+  assert.equal(readFileSync(join(dir, 'run/extensions/canaveral-network_2.raw'), 'utf8'), 'canaveral-network_2');
   // The files stay, so the next update still knows which packs to fetch.
-  assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
+  assert.deepEqual(readdirSync(join(dir, 'packs')), files);
   pack('canaveral-storage_2');
-  assert.deepEqual(check(), ['', ['canaveral-network_1']]);
+  assert.deepEqual(check(), ['', ['canaveral-network_2.raw', 'canaveral-storage_2.raw']]);
 });
 
 test('a machine with two copies of the same disk waits until one is gone', t => {

@@ -1,6 +1,6 @@
 #!/bin/sh
-# A driver pack is a system extension in /var/lib/extensions for one release.
-# systemd-sysext activates the packs of this release. Load the drivers they bring.
+# A driver pack is a system extension for one release. systemd-sysext activates
+# the packs of this release. Load the drivers they bring.
 set -eu
 udevadm trigger --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=sdio \
   --subsystem-match=platform --subsystem-match=acpi

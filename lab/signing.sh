@@ -115,7 +115,30 @@ reboot_node; off=$reboot_off
 booted 2 "$off"
 blessed 2
 
-step "4. change the system that runs"
+step "4. leave unsigned files on the disk for the next start"
+# A folder and a pack that systemd would put over /usr, and settings next to the
+# boot file that would start a service. The bind mount shows what lies on the disk
+# below other mounts.
+evil=/run/disk/lib/extensions/evil/usr/lib
+run "mkdir -p /run/disk && mount --bind /var /run/disk && mkdir -p $evil/extension-release.d && echo ID=_any > $evil/extension-release.d/extension-release.evil && touch $evil/evil && umount /run/disk" >/dev/null ||
+  die "cannot leave an extension"
+mkdir -p "$work/evil/usr/lib/extension-release.d"
+echo ID=_any > "$work/evil/usr/lib/extension-release.d/extension-release.canaveral-evil_2"
+touch "$work/evil/usr/lib/evil"
+rm -f "$work/mirror/evil.raw"
+mkfs.erofs --quiet "$work/mirror/evil.raw" "$work/evil"
+printf '[Service]\nExecStart=/bin/true\n' |
+  systemd-creds encrypt --with-key=null --name=systemd.extra-unit.evil.service - "$work/mirror/evil.cred"
+fetch="/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:$mirror_port"
+run "mkdir -p /efi/loader/credentials /var/lib/canaveral-os/driver-packs && $fetch/evil.raw /var/lib/canaveral-os/driver-packs/canaveral-evil_2.raw && $fetch/evil.cred /efi/loader/credentials/systemd.extra-unit.evil.service.cred && sync" >/dev/null ||
+  die "cannot leave a pack and settings"
+reboot_node; off=$reboot_off
+booted 2 "$off"
+out=$(run "ls -d /usr/lib/evil; systemctl cat evil.service; ls /run/extensions /run/credentials/*; true")
+if printf '%s\n' "$out" | grep -q '^/usr/lib/evil\|^ExecStart=/bin/true'; then die "the machine uses unsigned files: $out"; fi
+echo "ok: the machine uses no unsigned files from its disk"
+
+step "5. change the system that runs"
 # The kernel keeps checksums that it has read. Let it read them again from the disk.
 run "echo 0 > /sys/module/dm_bufio/parameters/retain_bytes" >/dev/null || die "cannot change how many checksums the kernel keeps"
 bytes=$(wc -c < "$folder/canaveral-dev_2.root-$lab_arch.raw")
@@ -133,7 +156,7 @@ for part in "canaveral_2 $((bytes / 8192))" "canaveral-verity_2 $((checksums / 8
 done
 run "journalctl -k -q -o cat | grep -a 'verity:.*corrupted' | sort | uniq -c" || die "the log says nothing about the changes"
 
-step "5. change release 4 before its first start"
+step "6. change release 4 before its first start"
 publish 4
 update
 boot=/efi/EFI/Linux/canaveral_4
@@ -156,7 +179,7 @@ falls_back "the complete system of release 2 and its checksums"
 run "cat /var/lib/slot > /dev/canaveral/canaveral_4 && cat /var/lib/checksums > /dev/canaveral/canaveral-verity_4 && rm /var/lib/slot /var/lib/checksums && sync" ||
   die "cannot repair release 4"
 
-step "6. move to new keys through the update to release 4"
+step "7. move to new keys through the update to release 4"
 reboot_node; off=$reboot_off
 booted 4 "$off"
 blessed 4
