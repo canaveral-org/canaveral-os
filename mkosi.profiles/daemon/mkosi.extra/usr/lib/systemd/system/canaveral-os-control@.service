@@ -18,7 +18,8 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 UMask=0077
 ProtectSystem=strict
-ReadWritePaths=/run/canaveral-os
+# The choices for updates are in the second one.
+ReadWritePaths=/run/canaveral-os /var/lib/canaveral-os
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
