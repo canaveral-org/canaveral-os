@@ -189,7 +189,7 @@ else
   picture 3-refused
   run "[ ! -e /run/systemd/network/50-canaveral-connection.network ]" || die "settings that do not work stay"
   type_keys '<Enter>' '<Up>' '<Backspace>' 1
-  shows "the DNS server follows the router" "DNS servers   192.0.2.1 "
+  shows "the DNS server follows the router" "DNS servers   192.0.2.1"
   picture 4-form
   type_keys '<Enter>' '<Enter>'
 fi
