@@ -4,8 +4,8 @@ Documentation=https://github.com/seventwo-studio/canaveral
 After=local-fs.target network-online.target
 Wants=network-online.target
 Before=boot-complete.target
-# A failed probe reboots. systemd-boot counts the attempt and falls back to
-# the previous release once the tries run out.
+# A new release that fails its probe reboots. systemd-boot counts the attempt
+# and falls back to the previous release once the tries run out.
 FailureAction=reboot
 
 [Service]

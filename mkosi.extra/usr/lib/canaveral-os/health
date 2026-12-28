@@ -3,7 +3,18 @@
 # slot layout and, in an image that ships canaverald, that the daemon runs.
 # Workload, KVM and GPU probes are still to come.
 set -u
-fail() { echo "canaveral-health: FAIL: $*" >/dev/console; exit 1; }
+# A failure restarts the machine. That uses up a try of a new release, so the
+# machine ends up on the one that worked. A release that already worked has
+# nothing to fall back to and would only keep restarting, so it stays up.
+fail() {
+  echo "canaveral-health: FAIL: $*" >/dev/console
+  case $(/usr/lib/systemd/systemd-bless-boot status 2>/dev/null) in
+    clean|good)
+      echo "canaveral-health: this release worked before, so the machine stays up" >/dev/console
+      exit 0 ;;
+  esac
+  exit 1
+}
 # shellcheck source=/dev/null
 . /usr/lib/os-release
 [ -n "${IMAGE_VERSION:-}" ] || fail "no IMAGE_VERSION"

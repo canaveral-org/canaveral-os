@@ -1308,6 +1308,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
     .replaceAll('/var/lib/canaveral-core', './state')
     .replaceAll('>/dev/console', '>&1')
+    .replaceAll('/usr/lib/systemd/systemd-bless-boot', './bless-boot')
     .replace('/usr/lib/canaveral-os/break-health', './break-health');
   write('health', probe);
   write('findmnt', [
@@ -1320,6 +1321,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     'test "$*" = "--quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald --output json status --local --system"',
     'echo "$STATUS"', 'exit "$RESULT"',
   ].join('\n'), 0o755);
+  write('bless-boot', '#!/bin/sh\necho "$TRIAL"\n', 0o755);
   function expectBoot(status, healthy, result = 0) {
     const check = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
       env: { CANAVERAL_HEALTH_CORE: '1', PATH: dir + ':' + process.env.PATH,
@@ -1352,4 +1354,13 @@ test('the core probe checks the installed role before blessing a boot', t => {
   expectBoot(worker, false);
   expectBoot(control, true);
   expectBoot({ ...control, raftRunning: false }, false);
+
+  // Only a new release restarts the machine, also when its state is unknown.
+  for (const [trial, code] of [['indeterminate', 1], ['bad', 1], ['', 1], ['clean', 0], ['good', 0]]) {
+    const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
+      env: { CANAVERAL_HEALTH_CORE: '1', PATH: dir + ':' + process.env.PATH, STATUS: '{}', RESULT: '1', TRIAL: trial } });
+    assert.equal(status, code, trial);
+    assert.equal(stdout, 'canaveral-health: FAIL: canaverald did not reach its installed role\n' +
+      (code ? '' : 'canaveral-health: this release worked before, so the machine stays up\n'));
+  }
 });
