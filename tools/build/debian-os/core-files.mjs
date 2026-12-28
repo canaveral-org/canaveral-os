@@ -104,6 +104,9 @@ const rules = [
 // Services that would only fail or do nothing without the files left out.
 const unusedServices = /^\/(?:usr\/lib|etc)\/systemd\/system\/(?:[^/]+\.(?:wants|requires)\/)?(?:systemd-(?:journal-catalog-update|pcr[a-z-]*|tpm2-[a-z-]+|confext|hibernate[a-z-]*|suspend[a-z-]*|hybrid-sleep|ask-password-[a-z]+|initctl|journald-varlink)|getty@|console-getty|container-getty@|user(?:-runtime-dir)?@|capsule@|debug-shell|rc-local|initrd-[a-z-]+)[^/]*(?:\/|$)/;
 
+// Somebody at the keyboard may only change the connection, not restart a node.
+const keyboardRestart = /\/ctrl-alt-del\.target$/;
+
 const unitFile = /^\/(?:usr\/lib|etc)\/systemd\/system\//;
 // The lab overrides the program of the first one. The program of the second one
 // is in the system extension that only the install medium has.
@@ -113,7 +116,7 @@ const outside = /^\/(?:dev|proc|run|sys|var)(?:\/|$)/;
 const merged = path => path.replace(/^\/(bin|sbin|lib|lib64)\//, '/usr/$1/');
 
 // Returns a map from each kept path to { need, reason }.
-export const coreFiles = (root, entries) => select(root, entries, rules, path => !unusedServices.test(path));
+export const coreFiles = (root, entries) => select(root, entries, rules, path => !unusedServices.test(path) && !keyboardRestart.test(path));
 
 // Programs that only a machine with that pack needs, by the name that others
 // call them. The pack `setup` is the installer, which only the install medium has.

@@ -70,6 +70,8 @@ struct Form {
     fields: Vec<Field>,
     at: usize,
     problem: String,
+    /// What the form filled in as the DNS server.
+    filled: String,
 }
 
 enum Choice<'a> {
@@ -89,11 +91,23 @@ impl Form {
         }
         kinds.extend([Kind::Address, Kind::Router, Kind::Dns]);
         let fields = kinds.into_iter().map(|kind| Field { kind, text: String::new() }).collect();
-        Self { title, adapter: adapter.to_owned(), wifi, fields, at: 0, problem: String::new() }
+        Self { title, adapter: adapter.to_owned(), wifi, fields, at: 0, problem: String::new(), filled: String::new() }
     }
 
     fn text(&self, kind: Kind) -> &str {
         self.fields.iter().find(|field| field.kind == kind).map(|field| field.text.as_str()).unwrap_or_default()
+    }
+
+    /// With an address of its own the machine hears of no DNS server. Most
+    /// routers are one, so that is what the form fills in until somebody types
+    /// something else.
+    fn fill(&mut self) {
+        let fixed = !self.text(Kind::Address).trim().is_empty();
+        let router = if fixed { self.text(Kind::Router).trim().to_owned() } else { String::new() };
+        if let Some(dns) = self.fields.iter_mut().find(|field| field.kind == Kind::Dns && field.text == self.filled) {
+            dns.text.clone_from(&router);
+            self.filled = router;
+        }
     }
 
     fn settings(&self) -> Result<Settings, String> {
@@ -114,7 +128,10 @@ impl Form {
             }
         };
         let dns = self.text(Kind::Dns).split([' ', ',']).filter(|text| !text.is_empty());
-        let dns = dns.map(address).collect::<Result<_, _>>()?;
+        let dns: Vec<_> = dns.map(address).collect::<Result<_, _>>()?;
+        if dns.is_empty() && fixed.as_ref().is_some_and(|fixed| fixed.router.is_some()) {
+            return Err("Enter a DNS server too. Most routers are one.".into());
+        }
         let wifi = self.wifi.as_ref().map(|network| Wifi {
             network: network.clone().unwrap_or_else(|| hex(self.text(Kind::Name).as_bytes())),
             password: Some(self.text(Kind::Password).to_owned()).filter(|password| !password.is_empty()),
@@ -259,12 +276,14 @@ impl Screen {
                     Key::Enter => return self.submit(form, false),
                     Key::Backspace => {
                         form.fields[form.at].text.pop();
+                        form.fill();
                     }
                     Key::Char(letter) => {
                         let field = &mut form.fields[form.at];
                         if field.text.len() < 63 {
                             field.text.push(letter);
                         }
+                        form.fill();
                     }
                 }
                 self.view = View::Form(form);
@@ -357,14 +376,15 @@ impl Screen {
                 }
             }
             View::Form(form) => {
+                let fixed = !form.text(Kind::Address).trim().is_empty();
                 for (place, field) in form.fields.iter().enumerate() {
                     let (label, empty) = match field.kind {
                         Kind::Name => ("Network name", ""),
                         Kind::Password if form.wifi == Some(None) => ("Password", "none"),
                         Kind::Password => ("Password", ""),
                         Kind::Address => ("Address", "automatic, or as in 192.168.1.20/24"),
-                        Kind::Router => ("Router", "automatic"),
-                        Kind::Dns => ("DNS servers", "automatic"),
+                        Kind::Router => ("Router", if fixed { "none" } else { "automatic" }),
+                        Kind::Dns => ("DNS servers", if fixed { "none" } else { "automatic" }),
                     };
                     // Keyboards differ, so the password shows. Who stands here
                     // could also take the disk along.

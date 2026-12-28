@@ -6,8 +6,9 @@ use crate::{
     wifi::{self, Control, CONTROL},
     Answer, Request,
 };
+use nix::fcntl::{Flock, FlockArg};
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, BufRead, Read, Write},
     net::{IpAddr, UdpSocket},
     os::unix::{fs::DirBuilderExt, process::CommandExt},
@@ -52,7 +53,7 @@ fn answer(request: &Request) -> Answer {
             Ok(()) => Answer::Connected,
             Err(Failed(text, may_keep)) => Answer::Problem { text, may_keep },
         },
-        Request::Forget {} => match put(None).and_then(|()| save(None)) {
+        Request::Forget {} => match forget() {
             Ok(()) => Answer::Connected,
             Err(error) => wrong(error),
         },
@@ -81,14 +82,33 @@ fn control(adapter: &str) -> io::Result<Control> {
     }
 }
 
+/// A new screen can start while the change of the one before still runs. That
+/// one has settings that nobody tried yet, so this one waits for its end.
+fn alone() -> io::Result<Flock<File>> {
+    folders()?;
+    let file = File::create(Path::new(RUN).join("connection.lock"))?;
+    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, error)| error.into())
+}
+
+fn forget() -> io::Result<()> {
+    let _alone = alone()?;
+    let before = status::current();
+    let done = put(None).and_then(|()| save(None));
+    if done.is_err() {
+        put(before.as_ref())?;
+    }
+    done
+}
+
 fn connect(settings: &Settings, keep: bool) -> Result<(), Failed> {
     settings.check().map_err(|text| Failed(text, false))?;
+    let broken = |error: io::Error| Failed(format!("This did not work: {error}"), false);
+    let _alone = alone().map_err(broken)?;
     let adapter = find(&settings.adapter).ok_or(Failed("That network adapter is gone.".into(), false))?;
     if adapter.wifi != settings.wifi.is_some() {
         return Err(Failed("These settings are for another kind of adapter.".into(), false));
     }
     let before = status::current();
-    let broken = |error: io::Error| Failed(format!("This did not work: {error}"), false);
     let tried = (|| {
         let events = match settings.wifi {
             Some(_) => {
@@ -101,16 +121,16 @@ fn connect(settings: &Settings, keep: bool) -> Result<(), Failed> {
         put(Some(settings)).map_err(broken)?;
         attempt(settings, &adapter, events.as_ref())
     })();
-    match tried {
-        Err(Failed(_, true)) if keep => {}
-        Err(failed) => {
-            // A mistake must not cost the machine the connection that it had.
-            put(before.as_ref()).map_err(broken)?;
-            return Err(failed);
-        }
-        Ok(()) => {}
+    let done = match tried {
+        Err(Failed(_, true)) if keep => save(Some(settings)).map_err(broken),
+        Err(failed) => Err(failed),
+        Ok(()) => save(Some(settings)).map_err(broken),
+    };
+    if done.is_err() {
+        // A mistake must not cost the machine the connection that it had.
+        put(before.as_ref()).map_err(broken)?;
     }
-    save(Some(settings)).map_err(broken)
+    done
 }
 
 fn wait_until(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
@@ -180,6 +200,9 @@ fn attempt(settings: &Settings, adapter: &Adapter, events: Option<&Control>) -> 
 /// also when the router drops every other question.
 fn answers(router: IpAddr, adapter: &str) -> bool {
     if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+        // Another adapter can be in the same network.
+        #[cfg(target_os = "linux")]
+        let _ = nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::BindToDevice, &adapter.into());
         let _ = socket.send_to(&[], (router, 9));
     }
     knows(&fs::read_to_string("/proc/net/arp").unwrap_or_default(), &router.to_string(), adapter)

@@ -168,7 +168,8 @@ fn a_fixed_address_takes_only_the_keyboard() {
     press(&mut screen, &[Up, Up]);
     write(&mut screen, "/24");
     press(&mut screen, &[Enter, Enter, Enter]);
-    let wanted = settings("192.0.2.20", 24, Some("192.0.2.1"));
+    let mut wanted = settings("192.0.2.20", 24, Some("192.0.2.1"));
+    wanted.dns = vec!["192.0.2.1".parse().unwrap()];
     assert_eq!(screen.request(), Some(Request::Connect { settings: wanted.clone(), keep: false }));
     assert_eq!(screen.request(), None);
 
@@ -186,6 +187,44 @@ fn a_fixed_address_takes_only_the_keyboard() {
     assert_eq!(screen.request(), Some(Request::Forget {}));
     screen.answer(Answer::Connected);
     assert!(shown(&screen).contains("automatic settings again"));
+}
+
+#[test]
+fn a_machine_with_an_address_of_its_own_gets_a_dns_server() {
+    let mut screen = Screen::default();
+    screen.answer(machine(false));
+    press(&mut screen, &[Enter]);
+    assert!(shown(&screen).contains("DNS servers   (automatic)"));
+    write(&mut screen, "192.0.2.20/24");
+    assert!(shown(&screen).contains("DNS servers   (none)"));
+    press(&mut screen, &[Enter]);
+    write(&mut screen, "192.0.2.9");
+    assert!(shown(&screen).contains("DNS servers   192.0.2.9"));
+    // It follows the router, until somebody changes it.
+    press(&mut screen, &[Backspace]);
+    write(&mut screen, "1");
+    press(&mut screen, &[Enter]);
+    assert!(shown(&screen).contains("DNS servers   192.0.2.1_"));
+    press(&mut screen, &[Backspace; 9]);
+    press(&mut screen, &[Enter]);
+    assert_eq!(screen.request(), None);
+    assert!(shown(&screen).contains("Enter a DNS server too."));
+    write(&mut screen, "192.0.2.53 192.0.2.54");
+    press(&mut screen, &[Up, Backspace]);
+    write(&mut screen, "3");
+    press(&mut screen, &[Down, Enter]);
+    let mut wanted = settings("192.0.2.20", 24, Some("192.0.2.3"));
+    wanted.dns = ["192.0.2.53", "192.0.2.54"].map(|address| address.parse().unwrap()).into();
+    assert_eq!(screen.request(), Some(Request::Connect { settings: wanted, keep: false }));
+
+    // Without a router there is only the own network, which may have none.
+    let mut screen = Screen::default();
+    screen.answer(machine(false));
+    press(&mut screen, &[Enter]);
+    write(&mut screen, "192.0.2.20/24");
+    press(&mut screen, &[Enter, Enter, Enter]);
+    let wanted = settings("192.0.2.20", 24, None);
+    assert_eq!(screen.request(), Some(Request::Connect { settings: wanted, keep: false }));
 }
 
 #[test]

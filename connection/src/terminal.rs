@@ -1,5 +1,5 @@
 //! The keyboard and the text console of the machine.
-use nix::sys::termios::{cfmakeraw, tcgetattr, tcsetattr, SetArg};
+use nix::sys::termios::{cfmakeraw, tcflow, tcgetattr, tcsetattr, FlowArg, SetArg};
 use std::os::fd::AsFd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,13 @@ pub fn take_over(terminal: impl AsFd) -> nix::Result<()> {
     let mut settings = tcgetattr(&terminal)?;
     cfmakeraw(&mut settings);
     tcsetattr(&terminal, SetArg::TCSAFLUSH, &settings)
+}
+
+/// The Scroll Lock key stops the console. Only a program that stopped it too can
+/// start it again.
+pub fn unlock(terminal: impl AsFd) -> nix::Result<()> {
+    tcflow(&terminal, FlowArg::TCOOFF)?;
+    tcflow(&terminal, FlowArg::TCOON)
 }
 
 /// The console sends all bytes of a key at once, so an Escape alone is the key.

@@ -132,6 +132,8 @@ test('drops services without their program, with their links, sockets and settin
   link(`${units}/alias.service`, 'gone.service');
   link('/etc/systemd/system/multi-user.target.wants/kept.service', `${units}/kept.service`);
   link('/etc/systemd/system/multi-user.target.wants/alias.service', `${units}/alias.service`);
+  // The keys Ctrl-Alt-Delete would start this one.
+  link(`${units}/ctrl-alt-del.target`, 'reboot.target');
   assert.deepEqual([...coreFiles(root, entries()).keys()].filter(path => path.includes('/system/')).sort(), [
     '/etc/systemd/system/multi-user.target.wants/kept.service', `${units}/bare-name.service`, `${units}/kept.service`, `${units}/kept.socket`]);
 });

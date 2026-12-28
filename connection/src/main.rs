@@ -1,7 +1,7 @@
 use canaveral_connection::{
     answer,
     screen::Screen,
-    terminal::{keys, take_over},
+    terminal::{keys, take_over, unlock},
     Answer, Request,
 };
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
@@ -54,6 +54,7 @@ fn show() -> io::Result<()> {
         for (marked, line) in screen.draw() {
             text += &if marked { format!("\x1b[7m{line}\x1b[0m\x1b[K\r\n") } else { format!("{line}\x1b[K\r\n") };
         }
+        unlock(console.as_fd())?;
         console.write_all((text + "\x1b[J").as_bytes())?;
         console.flush()?;
 

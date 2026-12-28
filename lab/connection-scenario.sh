@@ -145,14 +145,21 @@ picture 1-home
 step "2. the screen does nothing else"
 screen_pid() { run "systemctl show -P MainPID canaveral-screen.service"; }
 pid=$(screen_pid)
-type_keys '<Ctrl-c>' '<Ctrl-z>' '<Ctrl-\>' '<Ctrl-d>' '<Escape>' '<Shift-ScrollLock>' '<Ctrl-ScrollLock>' '<Alt-SysRq-t>' '<F1>' '<Ctrl-Alt-F3>'
+type_keys '<Ctrl-c>' '<Ctrl-z>' '<Ctrl-\>' '<Ctrl-d>' '<Escape>' '<Shift-ScrollLock>' '<Ctrl-ScrollLock>' '<Alt-SysRq-t>' '<Alt-SysRq-u>' '<Alt-SysRq-k>' '<F1>' '<Ctrl-Alt-F3>'
+# More than seven of them in two seconds would restart it at once.
+restart='<Ctrl-Alt-Delete>'
+type_keys "$restart" "$restart" "$restart" "$restart" "$restart" "$restart" "$restart" "$restart" "$restart"
 sleep 1
 active=$(run "cat /sys/class/tty/tty0/active; { tr -d '\\0 ' < /dev/vcs3 || true; } | wc -c")
 echo "the other screen: $active"
 [ "$(printf '%s\n' "$active" | tail -n 1)" = 0 ] || die "there is something on another screen"
-type_keys '<Alt-F1>' sh '<Backspace>'
+type_keys '<Alt-F1>' '<ScrollLock>' sh '<Backspace>'
 [ "$(screen_pid)" = "$pid" ] || die "a key stopped the screen"
 shows "it still shows the connection" "This screen only changes the connection."
+out=$(run "cat /proc/sys/kernel/sysrq; findmnt -rn -o OPTIONS /var")
+printf '%s\n' "$out"
+expect "no key reaches the kernel" "$out" '^0$'
+expect "the data can still change" "$out" '^rw,'
 out=$(run "grep -E '^(Uid|CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/$pid/status; ls /proc/$pid/root/var | wc -l; nsenter -t $pid -m /usr/bin/sh -c 'echo it runs' 2>&1; true")
 printf '%s\n' "$out"
 expect "it has no rights" "$out" '^CapEff:.0000000000000000$'
@@ -182,6 +189,7 @@ else
   picture 3-refused
   run "[ ! -e /run/systemd/network/50-canaveral-connection.network ]" || die "settings that do not work stay"
   type_keys '<Enter>' '<Up>' '<Backspace>' 1
+  shows "the DNS server follows the router" "DNS servers   192.0.2.1 "
   picture 4-form
   type_keys '<Enter>' '<Enter>'
 fi
