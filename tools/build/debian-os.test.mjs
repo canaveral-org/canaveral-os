@@ -1333,6 +1333,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replaceAll('/var/lib/canaveral-os/driver-packs', './extensions')
     .replaceAll('/usr/lib/extension-release.d', './active')
     .replaceAll('/efi/EFI/Linux', './boot')
+    .replaceAll('/run/canaveral-os', './run')
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/'));
   const checked = checkedRoot(write);
@@ -1351,6 +1352,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('extensions/canaveral-network_1.raw');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
   assert.deepEqual(boot('canaveral_2.efi'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')), { state: 'healthy', message: 'driver pack network is not active' });
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
@@ -1439,6 +1441,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('/var/lib/canaveral-core', './state')
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('/efi/EFI/Linux', './boot')
+    .replaceAll('/run/canaveral-os', './run')
     .replace('/usr/lib/canaveral-os/break-health', './break-health')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/');
   write('health', probe);
@@ -1458,6 +1461,10 @@ test('the core probe checks the installed role before blessing a boot', t => {
     assert.equal(check.stdout, healthy
       ? 'canaveral-health: OK release 2 with canaverald\n'
       : 'canaveral-health: FAIL: canaverald did not reach its installed role\n');
+    // canaverald reads this, and an operator sees it.
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')), healthy
+      ? { state: 'healthy', message: '' }
+      : { state: 'failed', message: 'canaverald did not reach its installed role' });
   }
   const control = { daemonRunning: true, storePresent: true, raftRunning: true };
   const worker = { daemonRunning: true, storePresent: false, raftRunning: null, memberRunning: true };

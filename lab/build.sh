@@ -78,7 +78,7 @@ set -- --extra-tree="$keys/image"
 if [ -n "$daemon" ]; then
   # Registry clients use the system CA bundle and the link's DNS servers.
   # Keep the plain OS baseline independent of the daemon's dependencies.
-  set -- "$@" --package=ca-certificates --package=systemd-resolved
+  set -- "$@" --package=ca-certificates --package=systemd-resolved --profile=daemon
   # The unprivileged service needs to read its non-secret configuration.
   umask 022
   tree=$work/tree/mkosi.extra
