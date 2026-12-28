@@ -4,6 +4,7 @@ enable canaveral-driver-packs.service
 enable canaveral-os-update.timer
 enable canaveral-os-update-status.service
 enable canaveral-root-device.service
+enable canaveral-memory.service
 enable systemd-sysext.service
 enable canaveral-connection.socket
 enable canaveral-connection-restore.service

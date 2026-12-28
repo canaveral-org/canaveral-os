@@ -4,7 +4,9 @@
 # that were built with this release. A pack that is different stays where it is.
 # The next update brings the pack of its own release.
 set -eu
-packs=/var/lib/canaveral-os/driver-packs
+# The boot file of a system that runs from memory brings its own packs.
+packs=/run/canaveral-os/driver-packs
+[ -d "$packs" ] || packs=/var/lib/canaveral-os/driver-packs
 rm -rf /run/extensions
 mkdir -p /run/extensions
 while read -r digest file; do

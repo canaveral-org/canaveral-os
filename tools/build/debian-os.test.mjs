@@ -1338,6 +1338,7 @@ function checkedRoot(write) {
   write('mounted', './dev/canaveral/state\n');
   const opened = write('dev/canaveral/state');
   symlinkSync(opened, write('dev/mapper/other').replace('other', 'canaveral-state'));
+  write('cmdline', 'root=/dev/mapper/root ro\n');
   write('run/encrypted', 'yes\n');
   write('sys/dev/block/254:0/uevent', 'DEVNAME=dm-0\n');
   write('sys/dev/block/254:0/slaves/sda2/uevent', 'DEVNAME=sda2\nPARTNAME=canaveral_2\n');
@@ -1355,7 +1356,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replaceAll('/run/canaveral-os', './run')
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
-    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/'));
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/').replace('/proc/cmdline', 'cmdline'));
   const checked = checkedRoot(write);
   const boot = file => {
     rmSync(join(dir, 'boot'), { recursive: true, force: true });
@@ -1394,11 +1395,80 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: the system partition is damaged or was changed\n']);
 });
 
+test('a system that runs from memory passes only when it does what it says', t => {
+  const { dir, write } = fixture(t);
+  write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/efi/EFI/Linux', './boot').replaceAll('>/dev/console', '>&1')
+    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/').replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/')
+    .replaceAll('/run/canaveral-os/', './run/canaveral-os/').replaceAll('/usr/lib/extension-release.d', './active').replace('/proc/cmdline', 'cmdline'));
+  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *FSTYPE*) cat type ;; *"/var") cat mounted ;; *) echo 7:0 ;; esac\n', 0o755);
+  write('sys/dev/block/7:0/uevent', 'DEVNAME=loop0\n');
+  write('dev/loop0', 'system');
+  symlinkSync(write('dev/canaveral/state'), write('dev/mapper/other').replace('other', 'canaveral-state'));
+  write('mounted', './dev/canaveral/state\n');
+  write('run/canaveral-os/encrypted', 'yes\n');
+  const file = name => write('sys/dev/block/7:0/loop/backing_file', `${name}\n`);
+  const health = () => {
+    const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+    return [status, stdout];
+  };
+  const ok = 'canaveral-health: OK release 2\n';
+  const stays = 'canaveral-health: this release is not on trial, so the machine stays up\n';
+  write('cmdline', 'ro canaveral.memory=1 canaveral.state=none x=1\n');
+  write('type', 'tmpfs\n');
+  file('/canaveral/root.erofs (deleted)');
+  assert.deepEqual(health(), [0, ok]);
+  // Restarting such a machine gives it the same release again.
+  file('/var/copy.erofs');
+  assert.deepEqual(health(), [0, 'canaveral-health: FAIL: root is not in memory\n' + stays]);
+  file('/canaveral/root.erofs (deleted)');
+  write('type', 'ext4\n');
+  assert.deepEqual(health(), [0, 'canaveral-health: FAIL: /var is not in memory\n' + stays]);
+
+  write('cmdline', 'ro canaveral.memory=1 canaveral.state=disk x=1\n');
+  write('boot/canaveral_2+2-1.efi');
+  assert.deepEqual(health(), [0, ok]);
+  write('mounted', './dev/loop0\n');
+  assert.deepEqual(health(), [1, 'canaveral-health: FAIL: /var is not the state partition\n']);
+  write('boot/canaveral_2.efi');
+  assert.deepEqual(health(), [0, 'canaveral-health: FAIL: /var is not the state partition\n' + stays]);
+  write('mounted', './dev/canaveral/state\n');
+  write('run/canaveral-os/driver-packs/canaveral-network_2.raw');
+  assert.match(health()[1], /warning: driver pack network is not active/);
+  write('active/extension-release.canaveral-network_2');
+  assert.deepEqual(health(), [0, ok]);
+});
+
+test('a system in memory starts only when it knows where its data is', t => {
+  const { dir, write } = fixture(t);
+  write('memory', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/memory', import.meta.url), 'utf8')
+    .replace('/proc/cmdline', 'cmdline').replaceAll('/usr/lib/canaveral-os/', './').replaceAll('/run/systemd/', './')
+    .replace('data=/dev/canaveral/', 'data=./').replaceAll('-b "$data"', '-e "$data"'));
+  for (const name of ['cannot-start', 'open-state', 'one-disk']) write(name, `#!/bin/sh\necho "${name} $1"\n${name === 'cannot-start' ? 'exit 1' : ''}\n`, 0o755);
+  write('sleep', '#!/bin/sh\n', 0o755);
+  const start = options => {
+    write('cmdline', `ro canaveral.memory=1 ${options} systemd.mount-extra=tmpfs:/var/lib/extensions:tmpfs:ro quiet\n`);
+    const { status, stdout } = spawnSync('sh', ['memory'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+    return [status, stdout.trim()];
+  };
+  const none = 'canaveral.state=none systemd.mount-extra=tmpfs:/var:tmpfs:mode=0755,nosuid';
+  const disk = 'canaveral.state=disk systemd.mount-extra=/dev/canaveral/state:/var:ext4:nosuid,nodev';
+  assert.deepEqual(start(none), [0, 'open-state nothing']);
+  assert.match(start(disk).join(), /^1,cannot-start .*cannot find its data/);
+  write('canaveral-var');
+  assert.deepEqual(start(disk), [0, 'one-disk']);
+  assert.ok(existsSync(join(dir, 'volatile-root')));
+  for (const wrong of ['', 'canaveral.state=disk', 'canaveral.state=none', `${none} ${disk}`, `${disk} ${disk}`, `${none} canaveral.state=disk`,
+    disk.replace('=disk', '=none'), none.replace('=none', '=disk'), disk.replace('/dev/canaveral/state', '/dev/sda1'), disk.replace('=disk', '=other')]) {
+    assert.match(start(wrong).join(), /^1,cannot-start .*does not know where its data is/, wrong);
+  }
+});
+
 test('only the driver packs built with this release load', t => {
   const { dir, write } = fixture(t);
   write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
     .replaceAll('/usr/lib/canaveral-os/', './').replace('packs=/var/lib/canaveral-os/driver-packs', `packs=${dir}/packs`)
-    .replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
+    .replaceAll('/run/', './run/').replace('packs=./', `packs=${dir}/`).replaceAll('>/dev/console', '>&1'));
   const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
   write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
   const pack = (name, text = name) => write(`packs/${name}.raw`, text);
@@ -1424,6 +1494,9 @@ test('only the driver packs built with this release load', t => {
   assert.deepEqual(readdirSync(join(dir, 'packs')), files);
   pack('canaveral-storage_2');
   assert.deepEqual(check(), ['', ['canaveral-network_2.raw', 'canaveral-storage_2.raw']]);
+  // A boot file that brings the whole system also brings its packs.
+  write('run/canaveral-os/driver-packs/canaveral-wifi_2.raw', 'canaveral-wifi_2');
+  assert.deepEqual(check(), ['', ['canaveral-wifi_2.raw']]);
 });
 
 test('a machine that cannot start says what failed, and restarts', t => {
@@ -1461,10 +1534,10 @@ test('the security chip is closed in every start before the data is used', t => 
       (name === 'systemd-cryptsetup' ? '[ "$SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE" = 0 ] || exit 1\n' : '') +
       (name === 'systemd-pcrextend' ? 'echo 00AB > sys/class/tpm/tpm0/pcr-sha256/15\n' : ''), 0o755);
   }
-  const start = kind => {
+  const start = (kind, ...options) => {
     for (const name of ['calls', 'run', 'console', 'tty0']) rmSync(join(dir, name), { recursive: true, force: true });
     write('kind', `${kind}\n`);
-    const { status } = spawnSync('sh', ['open-state'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+    const { status } = spawnSync('sh', ['open-state', ...options], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
     const read = name => existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '';
     return [status, read('calls').trim().split('\n').map(line => line.split(' ').slice(0, 2).join(' ')), read('run/canaveral-os/encrypted'), read('tty0')];
   };
@@ -1476,6 +1549,9 @@ test('the security chip is closed in every start before the data is used', t => 
   assert.deepEqual(start('ext4'), [0, [close], 'no\n', '']);
   write('sys/class/tpm/tpm0/pcr-sha256/15', '0000\n');
   assert.deepEqual(start('crypto_LUKS'), [0, [open, close], 'yes\n', '']);
+  // A machine that keeps nothing closes the chip and leaves the disk alone.
+  write('sys/class/tpm/tpm0/pcr-sha256/15', '0000\n');
+  assert.deepEqual(start('crypto_LUKS', 'nothing'), [0, [close], '', '']);
 
   write('systemd-cryptsetup.fails');
   let [status, calls, encrypted, screen] = start('crypto_LUKS');
@@ -1546,7 +1622,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('/run/canaveral-os', './run')
     .replace('/usr/lib/canaveral-os/break-health', './break-health')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
-    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/');
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/').replace('/proc/cmdline', 'cmdline');
   write('health', probe);
   checkedRoot(write);
   write('seq', '#!/bin/sh\necho 1\n', 0o755);

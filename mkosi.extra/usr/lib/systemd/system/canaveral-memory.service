@@ -1,0 +1,17 @@
+[Unit]
+Description=Check where the data of this machine is
+# Only for a system that runs from memory. Any other one is on that disk itself.
+ConditionKernelCommandLine=canaveral.memory
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=systemd-udevd.service systemd-udev-trigger.service tpm2.target
+Wants=local-fs-pre.target
+Before=local-fs-pre.target systemd-repart.service canaveral-state.service sysinit.target shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/memory
+
+[Install]
+RequiredBy=local-fs.target sysinit.target

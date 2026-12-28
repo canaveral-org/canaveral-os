@@ -1,0 +1,34 @@
+#!/bin/sh
+# A system that runs from memory keeps its data on the disk that it started
+# from, or keeps nothing. What it started from says which one, in a signed kernel
+# option. When that is missing or incomplete, the machine must not start: it would
+# look like a new machine, while the data of the old one may still be there.
+set -u
+stop() { exec /usr/lib/canaveral-os/cannot-start "$@"; }
+keeps=
+mounts=
+# shellcheck disable=SC2013 # words, not lines
+for option in $(cat /proc/cmdline); do
+  case $option in
+    canaveral.state=*) keeps="$keeps${option#*=};" ;;
+    # Without the mount options, which come last.
+    systemd.mount-extra=*:/var:*) mount=${option#*=}; mounts="$mounts${mount%:*};" ;;
+  esac
+done
+case $keeps$mounts in
+  'disk;/dev/canaveral/state:/var:ext4;') ;;
+  # Nothing here comes from a disk, so nobody needs the security chip.
+  'none;tmpfs:/var:tmpfs;') exec /usr/lib/canaveral-os/open-state nothing ;;
+  *) stop 'canaveral: this machine does not know where its data is, so it does not start.' \
+    '  The file state.addon.efi in loader/addons on its boot partition is missing or' \
+    '  damaged, or this release was started without it.' ;;
+esac
+
+data=/dev/canaveral/canaveral-var
+# A slow disk can be later than the system, which does not need it.
+for _ in $(seq 60); do [ ! -b "$data" ] || break; sleep 1; done
+[ -b "$data" ] || stop 'canaveral: this machine cannot find its data, so it does not start.' \
+  '  The disk that it started from has no partition named canaveral-var.'
+/usr/lib/canaveral-os/one-disk
+# systemd-repart gives the data the rest of that disk.
+ln -sfn "$data" /run/systemd/volatile-root

@@ -33,6 +33,12 @@ setting() { [ ! -e "$settings" ] || sed -n "s/^$1=//p" "$settings" | tail -n 1; 
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
 skipped() { [ -e "$state/skipped" ] && grep -Fqx -- "$1" "$state/skipped"; }
 skip() { skipped "$1" || echo "$1" >> "$state/skipped"; }
+# The boot file of a system that runs from memory is the whole release.
+form=boot
+case " $(cat /proc/cmdline) " in
+  *' canaveral.state=disk '*) form=memory ;;
+  *' canaveral.state=none '*) form=nothing ;;
+esac
 
 # The boot files say which releases are here. A new one has its tries in its
 # name until it has passed its check: canaveral_VERSION+LEFT-DONE.efi. The boot
@@ -68,7 +74,7 @@ look_around() {
     previous=$pending pending=
   fi
   # An update empties the place of the previous release before it downloads.
-  if [ -n "$previous" ]; then
+  if [ -n "$previous" ] && [ "$form" = boot ]; then
     udevadm settle --timeout=30 || true
     if [ ! -e "/dev/canaveral/canaveral_$previous" ] || [ ! -e "/dev/canaveral/canaveral-verity_$previous" ]; then previous=; fi
   fi
@@ -152,6 +158,11 @@ look_around
 trap 'case $now in checking|downloading) status failed "The update stopped before it was complete." ;; esac' EXIT
 trap 'exit 1' INT TERM
 
+if [ "$form" = nothing ]; then
+  trial=false
+  set -- "This machine keeps nothing, so what it starts from decides its release."
+  case $action in ''|--status) finish idle "$1" ;; *) give_up "$1" ;; esac
+fi
 # This release has made room for another one. Nothing changes that any more.
 if [ "$lowered" = true ] && [ -n "$pending" ]; then starts_next; fi
 if [ "$action" = --go-back ]; then
@@ -203,7 +214,7 @@ fi
 expires=$(sed -n 's/^[0-9a-f]\{64\}  expires-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)$/\1/p' "$list" | sort | head -n 1)
 [ -n "$expires" ] || refuse "the update list has no end date."
 [ "$(date -u +%Y%m%d)" -le "$(echo "$expires" | tr -d -)" ] || refuse "the update list was valid until $expires."
-sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.boot-$arch\.efi\$/\1/p" "$list" | sort -V > "$work/releases"
+sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.$form-$arch\.efi\$/\1/p" "$list" | sort -V > "$work/releases"
 newest=$(tail -n 1 "$work/releases")
 [ -n "$newest" ] || refuse "the update list has no release for the $track track on this kind of machine."
 date +%s > "$run/checked"
@@ -250,6 +261,7 @@ fi
 
 for transfer in "$here"/transfers/*.transfer; do
   name=${transfer##*/}
+  [ "$form" = boot ] || [ "$name" = 20-boot.transfer ] || continue
   # A machine keeps the driver packs that it has, each in the version of its release.
   case $name in
     15-driver-*)
@@ -257,7 +269,7 @@ for transfer in "$here"/transfers/*.transfer; do
       set -- "$state"/driver-packs/canaveral-"${pack%.transfer}"_*.raw
       [ -e "$1" ] || continue ;;
   esac
-  sed "s|{folder}|$folder/|; s|{track}|$track|" "$transfer" > "$work/definitions/$name"
+  sed "s|{folder}|$folder/|; s|{track}|$track|; s|{form}|$form|" "$transfer" > "$work/definitions/$name"
 done
 say "installing release $next of the $track track"
 status downloading "Installing release $next."

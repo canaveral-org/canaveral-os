@@ -4,6 +4,8 @@ Description=Find the disk of this system
 # longer finds the disk to update, unless this link tells it. It names one of the
 # two partitions below the device that / lies on. Without -r, findmnt pads device
 # numbers with spaces.
+# canaveral-memory.service does this for a system that runs from memory.
+ConditionKernelCommandLine=!canaveral.memory
 DefaultDependencies=no
 Conflicts=shutdown.target
 After=systemd-udevd.service systemd-udev-trigger.service

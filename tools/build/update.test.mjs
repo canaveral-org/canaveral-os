@@ -27,7 +27,8 @@ function machine(t) {
   const { dir, write } = fixture(t);
   write('update', readFileSync(source('mkosi.extra/usr/lib/canaveral-os/update'), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=20261227.4').replaceAll('/usr/lib/canaveral-os', './os')
-    .replaceAll('/usr/lib/systemd/', './').replaceAll('/var/lib/', './var/').replaceAll('=/run/', '=./run/').replaceAll('/efi/', './efi/').replaceAll('/dev/canaveral/', './dev/'));
+    .replaceAll('/usr/lib/systemd/', './').replaceAll('/var/lib/', './var/').replaceAll('=/run/', '=./run/').replaceAll('/efi/', './efi/').replaceAll('/dev/canaveral/', './dev/').replace('/proc/cmdline', 'cmdline'));
+  write('cmdline', 'root=/dev/mapper/root ro\n');
   for (const name of readdirSync(source('mkosi.extra/usr/lib/canaveral-os/transfers'))) {
     write(`os/transfers/${name}`, readFileSync(source(`mkosi.extra/usr/lib/canaveral-os/transfers/${name}`)));
   }
@@ -104,6 +105,36 @@ test('a machine installs the newest release of its own track and architecture', 
   const failed = update();
   assert.deepEqual([failed.status, failed.report.state, failed.restarts], [1, 'failed', false]);
   assert.match(failed.says, /Release 20261227\.10 could not be installed/);
+});
+
+test('a system that runs from memory only gets its boot file', t => {
+  const { dir, write, disk, settings, list, update, refuses, boots, read } = machine(t);
+  settings(['track=dev']);
+  list('canaveral-dev_20261228.1.memory-x86-64.efi', 'canaveral-dev_20261229.1.boot-x86-64.efi', future);
+  write('var/canaveral-os/driver-packs/canaveral-network_20261227.4.raw');
+  write('cmdline', 'ro canaveral.memory=1 canaveral.state=disk quiet\n');
+  const result = update();
+  assert.deepEqual([result.status, result.installs, result.restarts], [0, '20261228.1', true], result.says);
+  assert.deepEqual(readdirSync(join(dir, 'run/canaveral-os/update/definitions')), ['20-boot.transfer']);
+  const text = read('run/canaveral-os/update/definitions/20-boot.transfer');
+  assert.match(text, /^MatchPattern=canaveral-dev_@v\.memory-%a\.efi$/m);
+  assert.doesNotMatch(text, /[{}]/);
+  // It has no system partitions, so its boot file is enough to go back to.
+  disk('20261227.4', '20261226.1');
+  rmSync(join(dir, 'dev'), { recursive: true });
+  assert.equal(update('--status').report.previousVersion, '20261226.1');
+  assert.equal(update('--go-back').restarts, true);
+  assert.deepEqual(boots(), ['20261226.1+3-0', '20261227.4+0-10']);
+});
+
+test('a machine that keeps nothing installs nothing', t => {
+  const { write, disk, settings, list, refuses } = machine(t);
+  disk();
+  settings(['track=dev']);
+  list('canaveral-dev_20261228.1.memory-x86-64.efi', future);
+  write('cmdline', 'ro canaveral.memory=1 canaveral.state=none\n');
+  for (const action of [[], ['--status']]) assert.equal(refuses(/This machine keeps nothing/, 'idle', ...action).onTrial, false);
+  for (const action of ['--now', '--go-back']) refuses(/This machine keeps nothing/, 'failed', action);
 });
 
 test('a machine asks the releases of this project unless it knows another server', t => {

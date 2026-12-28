@@ -108,13 +108,20 @@ node_start_peer() {
 
 node_boot() {
   _d=$(node_dir "$1") || return 1
+  _n=$1
+  shift
+  node_bare "$_n" -device virtio-scsi-pci -device scsi-hd,drive=system,bootindex=1 \
+    -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@"
+}
+
+# The same without a disk, and with $memory MB.
+node_bare() {
+  _d=$(node_dir "$1") || return 1
   shift
   # shellcheck disable=SC2086 # several options
-  "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 $lab_secure \
+  "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m "${memory:-2048}" $lab_secure \
     -drive "if=pflash,format=raw,readonly=on,file=$lab_code" \
-    -drive if=pflash,format=raw,file="$_d/vars.fd" \
-    -device virtio-scsi-pci -device scsi-hd,drive=system,bootindex=1 \
-    -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@" \
+    -drive if=pflash,format=raw,file="$_d/vars.fd" "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
     -serial chardev:s0 -display none -monitor none \
     -daemonize -pidfile "$_d/qemu.pid"
@@ -173,12 +180,14 @@ publish() {
   mkdir -p "$_folder"
   _to=$_folder/canaveral-${_track}_$1
   cp "$releases/$1/canaveral_$1.efi" "$_to.boot-$lab_arch.efi" || return 1
+  _f=$releases/$1/canaveral-memory_$1.efi
+  [ ! -e "$_f" ] || cp "$_f" "$_to.memory-$lab_arch.efi" || return 1
   for _f in root-$lab_arch root-$lab_arch-verity; do
     cp "$releases/$1/canaveral_$1.$_f.raw" "$_to.$_f.raw" || return 1
   done
   for _f in "$releases/$1"/canaveral-*_"$1".raw; do
     # These are for new machines, not for updates.
-    case $_f in *-install_*|*-setup_*) continue ;; esac
+    case $_f in *-install_*|*-setup_*|*-memory-*) continue ;; esac
     [ -e "$_f" ] || continue
     _pack=${_f##*/canaveral-}
     cp "$_f" "$_to.${_pack%%_*}-$lab_arch.raw" || return 1
