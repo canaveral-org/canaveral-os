@@ -115,9 +115,15 @@ if [ -n "$daemon" ]; then
     '[Service]' 'Environment=CANAVERAL_HEALTH_CORE=1' > "$units/canaveral-health.service.d/core.conf"
 fi
 if [ "$broken" = 1 ]; then
-  # A deliberately bad release: identical except that its health probe fails.
+  # A deliberately bad release: identical except that its health probe fails, or
+  # does what the machine has in a file.
   mkdir -p "$work/broken/usr/lib/canaveral-os"
-  : > "$work/broken/usr/lib/canaveral-os/break-health"
+  cat > "$work/broken/usr/lib/canaveral-os/break-health" <<'BREAK'
+case $(cat /var/lib/canaveral-break 2>/dev/null) in
+  wait) say "this release now waits forever"; sleep infinity ;;
+  freeze) say "this release now stops the kernel"; sleep 1; echo 0 > /proc/sys/kernel/panic; echo c > /proc/sysrq-trigger ;;
+esac
+BREAK
   set -- "$@" --extra-tree="$work/broken"
 fi
 cd "$work/tree"

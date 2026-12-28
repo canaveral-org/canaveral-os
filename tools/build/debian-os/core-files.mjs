@@ -38,7 +38,7 @@ const rules = [
   [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
   [/^\/usr\/lib\/systemd\/system\//, 'start', 'Services of the kept programs'],
   [program('systemctl', 'journalctl', 'systemd-tmpfiles', 'systemd-sysusers', 'systemd-machine-id-setup'), 'start', 'Service control, logs and first-boot setup'],
-  [program('mount', 'umount', 'losetup', 'fsck', 'sulogin'), 'start', 'Mount and check file systems'],
+  [program('mount', 'umount', 'losetup', 'fsck', 'fsck.fat', 'fsck.vfat', 'sulogin'), 'start', 'Mount and check file systems'],
   [program('dbus-daemon'), 'run', 'System bus between the service manager and Canaveral'],
   [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1)\.[a-z]+)$/, 'run', 'System bus access rules'],
 
@@ -74,6 +74,7 @@ const rules = [
   // Updates and add-ons.
   [service('systemd-sysupdate', 'systemd-pull'), 'update', 'Download and install a release'],
   [program('gpg'), 'update', 'Checks who signed an update list'],
+  [program('flock'), 'update', 'One update at a time'],
   [/^\/usr\/lib\/systemd\/import-pubring\.gpg$/, 'update', 'Place where the updater shows the keys of the track'],
   [/^\/usr\/lib\/systemd\/(?:systemd-bless-boot|system-generators\/systemd-bless-boot-generator)$/, 'update', 'Mark a release as working after its health check'],
   [program('bootctl'), 'update', 'Keep the boot loader current'],

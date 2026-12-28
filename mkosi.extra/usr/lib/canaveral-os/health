@@ -31,7 +31,9 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 root=/sys/dev/block/$(findmnt -rn -o MAJ:MIN /)
 grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
 [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
-[ -e /usr/lib/canaveral-os/break-health ] && fail "release $IMAGE_VERSION was built to fail its probe"
+# The lab builds a release that has to fail.
+# shellcheck source=/dev/null
+if [ -e /usr/lib/canaveral-os/break-health ]; then . /usr/lib/canaveral-os/break-health; fail "release $IMAGE_VERSION was built to fail its probe"; fi
 # The kernel refuses a changed part of the slot, but only when something reads
 # it. Read all of it, before this release replaces the one that worked.
 cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the system partition is damaged or was changed"
