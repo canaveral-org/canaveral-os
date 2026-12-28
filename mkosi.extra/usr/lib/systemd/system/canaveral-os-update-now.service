@@ -1,0 +1,10 @@
+[Unit]
+Description=Install the newest Canaveral OS release now
+After=network-online.target boot-complete.target systemd-bless-boot.service canaveral-os-update-status.service time-sync.target
+Wants=network-online.target
+RequiresMountsFor=/var /efi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/canaveral-os/update --now
+PrivateMounts=yes

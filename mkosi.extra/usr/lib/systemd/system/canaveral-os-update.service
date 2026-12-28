@@ -1,6 +1,6 @@
 [Unit]
-Description=Install the newest Canaveral OS release of this machine's track
-After=network-online.target boot-complete.target
+Description=Look for a newer Canaveral OS release and install it when the settings allow
+After=network-online.target boot-complete.target systemd-bless-boot.service canaveral-os-update-status.service time-sync.target
 Wants=network-online.target
 RequiresMountsFor=/var /efi
 
