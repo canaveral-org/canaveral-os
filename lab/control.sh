@@ -1,0 +1,180 @@
+#!/bin/sh
+# Shows, restarts and updates a machine through the API of its own daemon, the
+# way an operator does. Run inside the lab VM after: build.sh 1; build.sh 2,
+# both with CANAVERAL_OS_DAEMON set. CANAVERAL_OS_CLI is the canaveral program
+# for the same architecture.
+set -eu
+. "$(dirname "$0")/lib.sh"
+node=${1:-node-1}
+. "$(dirname "$0")/steps.sh"
+[ -n "${CANAVERAL_OS_DAEMON:-}" ] && [ -x "${CANAVERAL_OS_CLI:-}" ] || { echo "set CANAVERAL_OS_DAEMON and CANAVERAL_OS_CLI" >&2; exit 2; }
+dir=$(node_dir "$node")
+mirror=$work/mirror-$node mirror_port=8092
+trap 'node_stop "$node"; mirror_stop' EXIT
+trap 'exit 130' INT TERM
+
+node_stop "$node"
+rm -rf "$dir" "$mirror"; mkdir -p "$dir/tools"
+mirror_start
+publish 1
+node_install "$node"
+install -m 0755 "$CANAVERAL_OS_CLI" "$dir/tools/canaveral"
+mkfs.erofs --quiet -zlz4 "$dir/tools.raw" "$dir/tools"
+
+step "1. start the machine and sign in as its operator"
+node_start "$node" -drive "if=none,id=tools,format=raw,readonly=on,file=$dir/tools.raw" -device virtio-blk-pci,drive=tools,bootindex=9
+booted 1 0
+sign_in='umask 077 && mkdir -p /run/tools /run/operator && export HOME=/run/operator && { [ -x /run/tools/canaveral ] || mount -t erofs -o ro /dev/vda /run/tools; }'
+run "$sign_in" || die "cannot mount the operator's programs"
+in_operator() { out=$(run "umask 077 && cd /run/operator && $1") || die "cannot sign in: $out"; }
+in_operator "echo a-password-for-this-lab-only > password && systemd-run --quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald --output json setup-credential --system | sed -n 's/.*\"setupCredential\": *\"\([^\"]*\)\".*/\1/p' > credential && [ -s credential ]"
+in_operator "/run/tools/canaveral --output json setup --credential-file credential --password-file password --display-name Operator --recovery-key-file recovery > account"
+in_operator "/run/tools/canaveral --output json login \$(grep -o '\"id\": *\"[0-9a-f-]*\"' account | head -n 1 | cut -d '\"' -f 4) --password-file password > session"
+# The sign-in outlives the restart, and is of no use outside this lab.
+run "cp -R /run/operator /var/lib/operator" >/dev/null || die "cannot keep the sign-in"
+cvl() { run "HOME=/run/operator /run/tools/canaveral --output json $*"; }
+id=$(cvl node list | grep -o '"id":"[0-9a-f-]*"' | head -n 1 | cut -d '"' -f 4)
+[ -n "$id" ] || die "the API lists no machine"
+
+system() { # system "description" "pattern", until it holds
+  _k=0
+  until out=$(cvl "node system $id") && printf '%s\n' "$out" | grep -q -- "$2"; do
+    _k=$((_k + 1)); [ "$_k" -lt 40 ] || die "$1: $out"
+    sleep 3
+  done
+  echo "ok: $1"
+}
+sign_in_again() { run "$sign_in && cp -R /var/lib/operator/. /run/operator/" >/dev/null || die "cannot sign in again"; }
+accept() { # accept "description" ARGS...
+  _what=$1; shift
+  out=$(cvl "$*") || die "$_what was refused: $out"
+  expect "$_what" "$out" '"outcome":"accepted"'
+}
+boot_id() { printf '%s\n' "$out" | sed -n 's/.*"bootId":"\([0-9a-f-]*\)".*/\1/p'; }
+refuse() { # refuse "description" "outcome" ARGS...
+  _what=$1 _outcome=$2; shift 2
+  if out=$(cvl "$* 2>&1"); then die "$_what was accepted: $out"; fi
+  expect "$_what" "$out" "\"outcome\":\"$_outcome\""
+}
+
+step "2. see the version and health"
+system "the machine reports itself as healthy" '"health":{"state":"healthy"}'
+expect "its version is known" "$out" '"version":"1"'
+expect "the report is current" "$out" '"state":"current"'
+expect "the machine says what it can be asked" "$out" '"update","update-settings","go-back"'
+first=$(boot_id)
+[ "$first" = "$(run "cat /proc/sys/kernel/random/boot_id" | tr -d '\r')" ] || die "the report names another start than $first"
+
+step "3. the daemon itself can change nothing"
+for try in "systemctl reboot" "systemctl start canaveral-os-restart.timer" "systemctl stop systemd-networkd.service"; do
+  if out=$(run "systemd-run --quiet --wait --pipe --collect --uid=canaveral-core $try 2>&1"); then die "the daemon's account may run: $try"; fi
+  expect "the daemon's account may not run: $try" "$out" '[Dd]enied\|[Aa]uthentication required'
+done
+run "[ \"\$(stat -c '%U:%G %a' /run/canaveral-os/control.sock)\" = 'root:canaveral-core 660' ]" || die "others may use the socket"
+echo "ok: only the socket is open to it"
+
+step "4. choose what it installs and when"
+# Which server it asks is not a choice of the API.
+run "echo source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null || die "cannot choose the lab's server"
+accept "installing at night" node update-settings "$id" --track dev --install night --hours 22-04
+system "the machine installs at night" '"install":"night",.*"nightHours":{"from":22,"to":4}'
+accept "waiting for approval" node update-settings "$id" --track dev --install approval
+system "the machine waits for approval" '"install":"approval",.*"track":"dev"'
+out=$(run "cat /var/lib/canaveral-os/update.conf")
+expect "the server stays" "$out" "source=http://10.0.2.2:$mirror_port"
+publish 2
+accept "looking again" node update-settings "$id" --track dev --install approval
+system "release 2 waits for approval" '"pendingVersion":"2"'
+expect "it was not installed" "$out" '"version":"1"'
+# The download hangs until the server lets go of it.
+echo "stall root-$lab_arch.raw 30" > "$mirror/.fault"
+accept "installing at once" node update-settings "$id" --track dev --install at-once
+for _ in $(seq 60); do grep -q "stall .*root-$lab_arch.raw" "$mirror.log" && break; sleep 1; done
+grep -q "stall .*root-$lab_arch.raw" "$mirror.log" || die "the download did not start"
+accept "waiting for approval, in the middle of the download" node update-settings "$id" --track dev --install approval
+rm "$mirror/.fault"
+# The machine gives up a download that hangs after a while. This ends it now.
+mirror_stop; mirror_start
+system "release 2 waits for approval again" '"message":"Release 2 is available and waits for approval'
+expect "the machine did not restart" "$out" "\"bootId\":\"$first\""
+
+step "5. approve the update"
+offset=$(log_size "$node")
+accept "the update" node update-system "$id"
+booted 2 "$offset"
+sign_in_again
+blessed 2
+system "the machine runs release 2 and can go back" '"previousVersion":"1"'
+expect "the API shows the new version" "$out" '"version":"2"'
+
+step "6. go back"
+seen=$(boot_id)
+refuse "going back to a release that is not there" changed node go-back "$id" --version 7
+offset=$(log_size "$node")
+accept "going back" --operation-id 00000000-0000-4000-8000-000000000006 node go-back "$id" --version 1 --boot-id "$seen"
+booted 1 "$offset"
+sign_in_again
+blessed 1
+system "release 1 runs again and release 2 is skipped" '"message":"Release 2 is skipped'
+expect "the API shows the version that runs" "$out" '"version":"1"'
+first=$(boot_id)
+refuse "going back again by a repeat" changed --operation-id 00000000-0000-4000-8000-000000000006 node go-back "$id" --version 1 --boot-id "$seen"
+accept "no more updates" node update-settings "$id" --track none
+system "the machine follows no track" 'follows no track'
+
+step "7. restart it, once"
+refuse "a restart for another start of the machine" changed node restart "$id" --boot-id 00000000-0000-4000-8000-000000000000
+offset=$(log_size "$node")
+out=$(cvl "--operation-id 00000000-0000-4000-8000-000000000005 node restart $id --boot-id $first") || die "the restart was refused: $out"
+expect "the restart is accepted" "$out" '"outcome":"accepted"'
+booted 1 "$offset"
+sign_in_again
+system "the machine reports its new start" '"state":"current"'
+second=$(boot_id)
+[ -n "$second" ] && [ "$second" != "$first" ] || die "the machine did not restart"
+refuse "the same restart again" changed --operation-id 00000000-0000-4000-8000-000000000005 node restart "$id" --boot-id "$first"
+
+step "8. the daemon restarts without the machine"
+run "systemctl restart canaveral-core.service" || die "the daemon did not restart"
+system "the machine reports itself again" "\"bootId\":\"$second\""
+expect "nothing is about to restart" "$out" '"restarting":false'
+out=$(run "journalctl -b -o cat > /run/lines && [ -s /run/lines ] && ! grep -e 'request of canaverald' -e canaveral-os-control@ /run/lines") || die "the reports fill the journal: $out"
+echo "ok: the reports leave nothing in the journal"
+
+step "9. look at the machine"
+look() { # look "description" "pattern" ARGS...
+  _what=$1 _pattern=$2; shift 2
+  out=$(cvl "$*") || die "$_what: $out"
+  expect "$_what" "$out" "$_pattern"
+}
+look "the services show canaverald" '"name":"canaveral-core.service"[^}]*"state":"active"' node services "$id"
+core=$(printf '%s\n' "$out" | sed -n 's/.*"name":"canaveral-core.service"[^}]*"startId":"\([0-9a-f]*\)".*/\1/p')
+[ -n "$core" ] || die "canaverald has no start: $out"
+look "the hardware shows the disk" '"disks":\[{"bytes":[1-9]' node hardware "$id"
+expect "the hardware shows the network port" "$out" '"addresses":\[[^]]*"10.0.2.15/24"[^}]*"kind":"ether"[^}]*"state":"routable"'
+expect "the hardware shows the free room" "$out" '"freeBytes":[1-9]'
+look "the log has lines of the health check" '"text":"canaveral-health: OK release 1' node log "$id" --service canaveral-health.service --lines 20
+look "the log has lines of the kernel" '"from":"kernel"' node log "$id" --lines 500
+cvl "node report $id --output-file /run/operator/report.json" >/dev/null || die "no report"
+run "grep -q spaceBytes /run/operator/report.json && grep -q startId /run/operator/report.json && [ \"\$(stat -c %a /run/operator/report.json)\" = 600 ]" || die "the report is not complete"
+echo "ok: the report holds all parts"
+
+step "10. restart a service"
+refuse "a service that is not on the list" unsupported node restart-service "$id" systemd-journald.service
+refuse "a start of canaverald that is over" changed node restart-service "$id" canaveral-core.service --start-id 00
+accept "the restart of canaverald" node restart-service "$id" canaveral-core.service --start-id "$core"
+_k=0
+until out=$(cvl "node services $id") && printf '%s\n' "$out" | grep -q '"name":"canaveral-core.service"' && ! printf '%s\n' "$out" | grep -q "$core"; do
+  _k=$((_k + 1)); [ "$_k" -lt 40 ] || die "canaverald did not restart: $out"
+  sleep 3
+done
+echo "ok: canaverald runs again"
+refuse "the same restart again" changed node restart-service "$id" canaveral-core.service --start-id "$core"
+expect "the machine itself stays up" "$(run "cat /proc/sys/kernel/random/boot_id")" "$second"
+
+step "11. shut it down"
+accept "the shutdown" node shut-down "$id" --boot-id "$second"
+for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
+[ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
+echo "ok: the machine is off"
+printf '\nALL STEPS PASSED\n'

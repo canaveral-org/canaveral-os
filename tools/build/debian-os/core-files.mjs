@@ -41,7 +41,7 @@ const rules = [
   [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved|timesyncd)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
   [/^\/usr\/lib\/systemd\/system\//, 'start', 'Services of the kept programs'],
   [program('systemctl', 'journalctl', 'systemd-tmpfiles', 'systemd-sysusers', 'systemd-machine-id-setup'), 'start', 'Service control, logs and first-boot setup'],
-  [program('mount', 'umount', 'losetup', 'fsck', 'sulogin'), 'start', 'Mount and check file systems'],
+  [program('mount', 'umount', 'losetup', 'fsck', 'fsck.fat', 'fsck.vfat', 'sulogin'), 'start', 'Mount and check file systems'],
   [program('dbus-daemon'), 'run', 'System bus between the service manager and Canaveral'],
   [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1|timesync1)\.[a-z]+)$/, 'run', 'System bus access rules'],
 
@@ -58,6 +58,7 @@ const rules = [
   // The checked system partition.
   [service('systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'), 'start', 'Check the system partition while it is read'],
   [program('dmsetup'), 'start', 'Tells the device mapper that a checked partition is ready'],
+  [program('chroot'), 'start', 'Tries the system before early boot hands over to it'],
   [/^\/usr\/lib\/udev\/rules\.d\/(?:55-dm|60-persistent-storage-dm|95-dm-notify)\.rules$/, 'start', 'Names of checked partitions'],
 
   // Network.
@@ -67,6 +68,7 @@ const rules = [
 
   [service('systemd-timesyncd', 'systemd-time-wait-sync'), 'network', 'Set the clock, which certificates and signed updates depend on'],
   [/^\/usr\/lib\/systemd\/ntp-units\.d\/80-systemd-timesync\.list$/, 'network', 'Set the clock'],
+  [program('timeout'), 'network', 'Wait for the right time no longer than necessary'],
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
@@ -80,6 +82,7 @@ const rules = [
   // Updates and add-ons.
   [service('systemd-sysupdate', 'systemd-pull'), 'update', 'Download and install a release'],
   [program('gpg'), 'update', 'Checks who signed an update list'],
+  [program('flock'), 'update', 'One update at a time'],
   [/^\/usr\/lib\/systemd\/import-pubring\.gpg$/, 'update', 'Place where the updater shows the keys of the track'],
   [/^\/usr\/lib\/systemd\/(?:systemd-bless-boot|system-generators\/systemd-bless-boot-generator)$/, 'update', 'Mark a release as working after its health check'],
   [program('bootctl'), 'update', 'Keep the boot loader current'],
@@ -193,7 +196,7 @@ const early = [
   service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-udevd', 'systemd-modules-load',
     'systemd-sysroot-fstab-check', 'systemd-fsck', 'system-generators/systemd-fstab-generator',
     'systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'),
-  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck', 'dmsetup'),
+  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck', 'dmsetup', 'chroot'),
   /^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|55-dm|60-(?:block|persistent-storage(?:-dm)?)|61-canaveral-disk|80-drivers|95-dm-notify|99-systemd)\.rules|ata_id|scsi_id)$/,
   /^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//,
   /^\/usr\/lib\/tmpfiles\.d\/static-nodes-permissions\.conf$/,
@@ -208,7 +211,8 @@ export const earlyFiles = (root, entries) =>
 export function unexpectedEarlyPaths(root, entries, release, modules, paths) {
   const allowed = new Set([...earlyFiles(root, entries).keys(), ...[...modules].map(module => `/usr/lib/modules/${release}/${module}`),
     '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service', '/usr/lib/modules-load.d/root.conf',
-    '/usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf']);
+    '/usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf',
+    '/usr/lib/systemd/system/initrd-switch-root.service.d/check.conf']);
   const firmware = new Set(entries.map(({ path }) => path).filter(path => path.startsWith('/usr/lib/firmware')));
   const parents = new Set([...allowed].flatMap(path => path.split('/').map((_, index, parts) => parts.slice(0, index).join('/'))));
   return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !firmware.has(path) && !earlyServices.test(path) &&

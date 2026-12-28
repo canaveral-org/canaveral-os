@@ -52,7 +52,7 @@ step "1. start release 1 on a machine without keys"
 node_start "$node" -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 booted 1 0
 expect "Secure Boot is on after the first start" "$(run "bootctl status")" 'Secure Boot: enabled (user)'
-follow dev
+follow_by_hand dev
 
 step "2. offer release 2 in ways that the machine has to refuse"
 publish 2
@@ -74,13 +74,13 @@ refused "the list of the nightly track" "the update list has no release for the 
 rm -r "$folder"
 publish 2 stable
 sign stable "$old_keys/list-dev.key"
-follow stable
+follow_by_hand stable
 refused "a stable list signed with the dev key" "nobody who may publish for the stable track signed the update list"
-follow dev
+follow_by_hand dev
 for part in "root-$lab_arch.raw" "root-$lab_arch-verity.raw" "boot-$lab_arch.efi"; do
   publish 2
   flip "$folder/canaveral-dev_2.$part"
-  refused "a changed $part" "release 2 could not be installed"
+  refused "a changed $part" "Release 2 could not be installed"
 done
 
 step "3. change the boot file of release 2 after its installation"
@@ -151,7 +151,12 @@ for part in "canaveral_2 $((bytes / 8192))" "canaveral-verity_2 $((checksums / 8
   if run "dd if=/dev/canaveral/$name of=/run/block skip=$block $at; dd if=/dev/zero of=/dev/canaveral/$name seek=$block $at; $read_all; r=\$?; dd if=/run/block of=/dev/canaveral/$name seek=$block $at; (exit \$r)" >/dev/null; then
     die "nobody notices a change to $name"
   fi
-  run "$read_all" >/dev/null || die "the system partition stays unreadable"
+  # It can take the kernel a moment to forget the changed block.
+  tries=0
+  until run "$read_all" >/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || die "the system partition stays unreadable"
+  done
   echo "ok: one changed block of $name is noticed when it is read"
 done
 run "journalctl -k -q -o cat | grep -a -m 4 'verity:.*corrupted'" || die "the log says nothing about the changes"
@@ -172,7 +177,16 @@ falls_back() {
   echo "ok: release 4 falls back with $1"
   run "mv $boot+0-3.efi $boot+3-0.efi && sync" >/dev/null || die "cannot try release 4 again"
 }
-run "dd if=/dev/zero of=/dev/canaveral/canaveral_4 bs=4096 seek=$((bytes / 8192)) count=1 conv=notrunc,fsync" || die "cannot change release 4"
+# The first block of the program that starts everything else. When systemd
+# cannot start that, it offers a shell.
+start=$(dump.erofs --path=/usr/lib/systemd/systemd -e "$folder/canaveral-dev_4.root-$lab_arch.raw" | sed -n 's/^ *0: .*: *\([0-9]*\)\.\..*/\1/p')
+[ "$((${start:-1} % 4096))" = 0 ] || die "cannot find systemd in release 4"
+change() { run "dd if=$1 of=/dev/canaveral/canaveral_4 bs=4096 skip=$2 seek=$3 count=1 conv=notrunc,fsync" || die "cannot change release 4"; }
+change /dev/zero 0 "$((start / 4096))"
+falls_back "a system that cannot start"
+if node_log "$node" "$off" | grep -a -q 'fallback shell'; then die "the machine offered a shell"; fi
+change /var/lib/slot "$((start / 4096))" "$((start / 4096))"
+change /dev/zero 0 "$((bytes / 8192))"
 falls_back "one changed block"
 run "for part in canaveral canaveral-verity; do cat /dev/canaveral/\${part}_2 > /dev/canaveral/\${part}_4; done; sync" 300 || true
 falls_back "the complete system of release 2 and its checksums"
@@ -191,7 +205,7 @@ if try_update; then die "release 4 accepts the old key"; fi
 expect "the old key no longer counts" "$update_out" "$nobody"
 sign dev "$new_keys/offline/list-spare.key"
 try_update || die "release 4 does not accept the spare key: $update_out"
-expect "the spare key counts" "$update_out" "release 4 is the newest"
+expect "the spare key counts" "$update_out" "Release 4 is the newest"
 publish 5
 update
 reboot_node; off=$reboot_off
@@ -199,11 +213,12 @@ booted 5 "$off"
 blessed 5
 rm "$(track_folder dev)"/canaveral-dev_5.*
 sign dev
-if try_update; then die "release 5 goes back to release 4"; fi
-expect "an older release is refused" "$update_out" "release 4 is older than 5"
+try_update || die "release 5 cannot look for updates: $update_out"
+expect "an older release is not installed" "$update_out" "The newest release of the dev track is 4, older than 5"
+if run "ls /efi/EFI/Linux" | grep -q 'canaveral_5+'; then die "release 5 goes back to release 4"; fi
 publish 5 stable
-follow stable
+follow_by_hand stable
 try_update || die "release 5 does not accept the stable key: $update_out"
-expect "the stable key counts for the stable track" "$update_out" "release 5 is the newest"
+expect "the stable key counts for the stable track" "$update_out" "Release 5 is the newest"
 
 step "PASS"

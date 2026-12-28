@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the previous Canaveral OS release again
+# It stops an update that runs. The two are not in conflict for systemd,
+# because then the next look for an update would stop this.
+RequiresMountsFor=/var /efi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/canaveral-os/update --go-back

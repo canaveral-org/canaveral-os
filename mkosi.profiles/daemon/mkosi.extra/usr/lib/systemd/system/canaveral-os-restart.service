@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart the machine
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block reboot

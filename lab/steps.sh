@@ -41,7 +41,15 @@ boot_probe() {
   # A plain OS success must not pass a trial that requested a running core.
   probe="canaveral-health: OK release $1"
   if [ -n "${CANAVERAL_OS_DAEMON:-}" ]; then probe="$probe with canaverald"; fi
-  node_wait "$node" "$probe" "$2" 900 || die "release $1 did not pass its probe"
+  node_wait "$node" "$probe" "$2" 900 || { machine_state; die "release $1 did not pass its probe"; }
+}
+# Whether QEMU still runs, and where its processors are, for a machine that says nothing.
+machine_state() {
+  _d=$(node_dir "$node")
+  grep -e MemTotal -e MemAvailable /proc/meminfo
+  kill -0 "$(cat "$_d/qemu.pid")" || return 0
+  [ ! -S "$_d/monitor/sock" ] ||
+    printf 'info status\ninfo cpus\ninfo registers\n' | socat -t 2 - "UNIX-CONNECT:$_d/monitor/sock" | grep -a 'status\|CPU\|IP='
 }
 boot_console() {
   booted_end=$(( $(date +%s) + 120 ))
@@ -52,6 +60,10 @@ boot_console() {
     node_send "$node" "$(printf '\003')"
     sleep 3
   done
+  # The lab has no time server, so an update would wait two minutes after each
+  # start. The trial of the clock does wait.
+  [ "${waits_for_time:-no}" = yes ] || run "systemctl stop --no-block systemd-time-wait-sync.service" >/dev/null ||
+    die "cannot end the wait for the right time"
 }
 # Check what the installed daemon can read without contacting a registry.
 # User networking supplies QEMU's DNS proxy. The pair has no DNS server.
@@ -73,20 +85,23 @@ blessed() {
   run "for _ in \$(seq 60); do systemctl -q is-active systemd-bless-boot.service && break; sleep 1; done; systemctl is-active systemd-bless-boot.service" 90 ||
     die "release $1 was not blessed"
 }
-# Let the node follow TRACK on the server of the lab.
-follow() {
-  run "mkdir -p /var/lib/canaveral-os && printf '%s\n' track=$1 source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null ||
+# Let the node follow TRACK on the server of the lab, with other SETTINGs.
+follow() { # TRACK [SETTING...]
+  run "mkdir -p /var/lib/canaveral-os && printf '%s\n' source=http://10.0.2.2:$mirror_port $(printf 'track=%s ' "$@" | sed 's/ track=/ /g') > /var/lib/canaveral-os/update.conf" >/dev/null ||
     die "cannot choose the $1 track"
 }
-# Let the node look for an update. What it says goes to update_out.
+# Let the node look for an update and install it, whatever its settings say. What
+# it says goes to update_out.
 try_update() {
-  update_out=$(run "systemctl start canaveral-os-update.service; r=\$?; journalctl --sync; journalctl -q -o cat -I -u canaveral-os-update.service; (exit \$r)" 900)
+  update_out=$(run "systemctl start canaveral-os-update-now.service; r=\$?; journalctl --sync; journalctl -q -o cat -I -u canaveral-os-update-now.service; (exit \$r)" 900)
 }
 update() {
   try_update || die "the update failed:
 $update_out"
   expect "the update is installed" "$update_out" "is installed and starts at the next restart"
 }
+# Follow TRACK, but only do what the trial tells the node to do.
+follow_by_hand() { follow "$1" install=approval restart=no; }
 # The partitions under /, /var and /efi, as paths that show their disk.
 partitions() {
   run "for m in / /var /efi; do ls \$m >/dev/null; b=/sys/dev/block/\$(findmnt -rn -o MAJ:MIN -t erofs,ext4,vfat \$m); for d in \$b \$b/slaves/*; do [ ! -e \$d/partition ] || (cd \$d && pwd -P); done; done"

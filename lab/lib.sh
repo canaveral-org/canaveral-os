@@ -3,11 +3,12 @@
 # Helpers take the node name as their first argument and keep their own
 # variables prefixed so they never overwrite the caller's.
 work=${CANAVERAL_OS_WORK:-$HOME/canaveral-os}
+mirror=$work/mirror
 mirror_port=${CANAVERAL_OS_MIRROR_PORT:-8080}
 releases=${CANAVERAL_OS_RELEASES:-$work/releases}
 # Made for this lab by tools/signing/make-keys.sh. Real keys never come here.
 keys=${CANAVERAL_OS_KEYS:-$work/keys}
-lab_sign=${CANAVERAL_OS_SRC:-$(dirname "$0")/..}/tools/signing/sign-list.sh
+lab_source=${CANAVERAL_OS_SRC:-$(dirname "$0")/..}
 
 # KVM runs a native guest. mkosi and repart use the systemd architecture
 # names, also expanded by sysupdate's %a on the installed guest.
@@ -154,14 +155,14 @@ node_wait() {
 }
 
 # The folder of TRACK on the server, for machines that know $keys.
-track_folder() { echo "$work/mirror/$(cat "$keys/image/usr/lib/canaveral-os/tracks/$1/folder")"; }
+track_folder() { echo "$mirror/$(cat "$keys/image/usr/lib/canaveral-os/tracks/$1/folder")"; }
 
 # Sign the update list of TRACK, with the key in FILE instead of its own, and
 # valid until DATE instead of a month.
 sign() {
   case $1 in stable) _key=stable ;; *) _key=dev ;; esac
   _until=$(node -p 'new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10)') || return 1
-  sh "$lab_sign" "$(track_folder "$1")" "${2:-$keys/list-$_key.key}" "${3:-$_until}"
+  sh "$lab_source/tools/signing/sign-list.sh" "$(track_folder "$1")" "${2:-$keys/list-$_key.key}" "${3:-$_until}"
 }
 
 # Put release VERSION on the server for TRACK, or for dev, and sign the list.
@@ -193,11 +194,11 @@ decoy() {
 
 # Serve the mirror in the foreground of a background job we own.
 mirror_start() {
-  mkdir -p "$work/mirror"
-  busybox httpd -f -p "127.0.0.1:$mirror_port" -h "$work/mirror" &
-  echo $! > "$work/mirror.pid"
+  mkdir -p "$mirror"
+  node "$lab_source/lab/server.mjs" "$mirror" "$mirror_port" >> "$mirror.log" &
+  echo $! > "$mirror.pid"
 }
 mirror_stop() {
-  if [ -f "$work/mirror.pid" ]; then kill "$(cat "$work/mirror.pid")" 2>/dev/null || true; fi
-  rm -f "$work/mirror.pid"
+  if [ -f "$mirror.pid" ]; then kill "$(cat "$mirror.pid")" 2>/dev/null || true; fi
+  rm -f "$mirror.pid"
 }

@@ -65,6 +65,7 @@ jobs:
           - { arch: x86-64, trial: scenario, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           # A machine takes these decisions in the same way on arm64.
           - { arch: x86-64, trial: signing, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: updates, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
     name: ${{ matrix.trial }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -104,6 +105,12 @@ jobs:
         run: |
           sh lab/signing.sh build
           sh lab/signing.sh
+      - name: Let machines keep themselves up to date
+        if: matrix.trial == 'updates'
+        run: |
+          sh lab/build.sh 3 --broken
+          sh lab/signing.sh build
+          sh lab/updates.sh
       - name: Show the console of the machine
         if: failure()
         run: tail -c 20000 "$(ls -t /work/nodes/*/serial.log | head -n 1)" || true
