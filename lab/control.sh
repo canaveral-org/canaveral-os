@@ -95,6 +95,9 @@ accept "waiting for approval, in the middle of the download" node update-setting
 rm "$mirror/.fault"
 # The machine gives up a download that hangs after a while. This ends it now.
 mirror_stop; mirror_start
+# It may look again just while the server is away, and then waits for its timer.
+sleep 5
+accept "looking once more" node update-settings "$id" --track dev --install approval
 system "release 2 waits for approval again" '"message":"Release 2 is available and waits for approval'
 expect "the machine did not restart" "$out" "\"bootId\":\"$first\""
 
