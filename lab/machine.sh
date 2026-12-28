@@ -115,6 +115,8 @@ carry_out() {
 # identified "OPERATOR KEY": the machine has the name and the key that it showed
 # during the installation, and knows this operator.
 identified() {
+  before=$(log_size "$node")
+  run "! journalctl --no-pager | grep -q -F -f /var/lib/canaveral-os/machine-key" || die "the key of the machine is in its log"
   out=$(run "cd /var/lib/canaveral-os && cat machine-id machine-key operator-keys && stat -c '%a %u' machine-id machine-key operator-keys | sort -u")
   shown=$(printf '%s\n' "$out" | node -e '
     const crypto = require("node:crypto");
@@ -123,6 +125,11 @@ identified() {
     const key = crypto.createPublicKey(crypto.createPrivateKey({ key: der, format: "der", type: "pkcs8" }));
     console.log(id, key.export({ format: "der", type: "spki" }).subarray(12).toString("hex"), operator, modes.join());')
   expect "the machine has the key that it showed" "$shown" "^$(tail -n 1 "$dir/said" | jq -r '[.machineId, .machineKey] | join(" ")') $1 600 0\$"
+  # This function just showed it on the console, but nothing did before.
+  secret_key=$(printf '%s\n' "$out" | sed -n 2p)
+  if { cat "$dir/said"; head -c "$before" "$dir/serial.log" | tail -c +"$((off + 1))"; } | grep -a -q -F -e "$secret_key"; then
+    die "the installation shows the key of the machine"
+  fi
 }
 refused() { # refused CODE "description"
   if "$client" install "$dir/keys" "$address" "$dir/plan.json" > "$dir/answer"; then die "$2 was accepted"; fi

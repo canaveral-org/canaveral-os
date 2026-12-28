@@ -79,7 +79,8 @@ pub struct Progress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// How to recognise the machine later. Known from the first write on, so an
-    /// operator who loses the machine after that can still reach it.
+    /// operator who loses the machine after that can still reach it. After a
+    /// power cut the next installation can say something else, and that counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_id: Option<String>,
     /// The public half of its key.

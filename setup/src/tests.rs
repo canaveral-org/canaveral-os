@@ -2,7 +2,7 @@
 use crate::{
     disks::{Disk, System},
     identity::Identity,
-    install::{give, Step, Trouble},
+    install::{give, own_folder, Step, Trouble},
     keys::{hex, random, Medium},
     link::{client, connect, public_of, ClientLink},
     machine::Machine,
@@ -12,7 +12,7 @@ use crate::{
 use std::{
     fs, io,
     net::{SocketAddr, TcpListener, TcpStream},
-    os::unix::fs::symlink,
+    os::unix::fs::{symlink, PermissionsExt},
     path::Path,
     sync::{mpsc, Arc, Mutex},
     time::Duration,
@@ -191,6 +191,15 @@ fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
     }
     assert_eq!(fs::read_to_string(medium.join("canaveral_7.efi")).unwrap(), "medium");
 
+    // Nothing may stop halfway, because then the disk is no longer as it was.
+    for name in ["machine-key.new", "connection.new", "driver-packs/a-folder"] {
+        let in_the_way = folder.parent().unwrap().join(name);
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(own_folder(&state).unwrap_err().to_string().contains("is not a"), "{name}");
+        fs::remove_dir(&in_the_way).unwrap();
+    }
+    own_folder(&state).unwrap();
+
     for part in ["lib/canaveral-os/driver-packs", "lib/canaveral-os", "lib"] {
         let part = state.join(part);
         fs::remove_dir_all(&part).unwrap();
@@ -200,6 +209,39 @@ fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
         fs::remove_file(&part).unwrap();
         fs::create_dir(&part).unwrap();
     }
+}
+
+#[test]
+fn only_the_machine_can_read_its_key_and_change_its_settings() {
+    let fake = tempfile::tempdir().unwrap();
+    let (new, state) = (fake.path().join("new"), fake.path().join("state"));
+    let own = state.join("lib/canaveral-os");
+    fs::create_dir_all(new.join("driver-packs")).unwrap();
+    fs::create_dir_all(&own).unwrap();
+    for (name, content) in Identity::of(&new).unwrap().files() {
+        fs::write(new.join(name), content).unwrap();
+    }
+    // The order brings no keys for the operator, so these stay.
+    for name in ["machine-key", "operator-keys"] {
+        fs::write(own.join(name), "old").unwrap();
+    }
+    let everybody = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for name in ["", "lib", "lib/canaveral-os"] {
+        everybody(&state.join(name), 0o777);
+    }
+    for name in ["machine-key", "operator-keys"] {
+        everybody(&own.join(name), 0o666);
+    }
+    give(&new, &state, &[], "7").unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for name in ["", "lib", "lib/canaveral-os", "lib/canaveral-os/driver-packs"] {
+        assert_eq!(mode(&state.join(name)), 0o755, "{name}");
+    }
+    for name in ["machine-id", "machine-key", "operator-keys"] {
+        assert_eq!(mode(&own.join(name)), 0o600, "{name}");
+    }
+    assert_eq!(fs::read(own.join("machine-key")).unwrap(), fs::read(new.join("machine-key")).unwrap());
+    assert_eq!(fs::read_to_string(own.join("operator-keys")).unwrap(), "old");
 }
 
 #[test]

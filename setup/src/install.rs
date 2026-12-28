@@ -19,7 +19,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt},
+        unix::fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::Command,
@@ -251,7 +251,7 @@ impl Kept {
         self.opened(false, |device| {
             with_mounted(device, "ext4", FOREIGN, |state| {
                 give(&new, state, packs, release)
-                    .map_err(|error| format!("could not give the machine its driver packs: {error}"))
+                    .map_err(|error| format!("could not give the machine its driver packs and settings: {error}"))
             })
         })?;
         if self.encrypted {
@@ -280,13 +280,28 @@ pub(crate) fn own_folder(state: &Path) -> io::Result<PathBuf> {
         ))),
     };
     let own = state.join("lib/canaveral-os");
-    for folder in [&state.join("lib"), &own, &own.join(DRIVER_PACKS)] {
+    let packs = own.join(DRIVER_PACKS);
+    for folder in [&state.join("lib"), &own, &packs] {
         is(folder, fs::Metadata::is_dir, "folder")?;
     }
-    for name in SETTINGS {
-        is(&own.join(name), |about| about.is_file() && about.len() < 1 << 20, "small file")?;
+    for file in SETTINGS.map(|name| own.join(name)) {
+        for file in [&unfinished(&file), &file] {
+            is(file, |about| about.is_file() && about.len() < 1 << 20, "small file")?;
+        }
+    }
+    // The old driver packs have to go, and nobody knows what is in a folder.
+    for pack in inside(&packs)? {
+        is(&pack, |about| !about.is_dir(), "file")?;
     }
     Ok(own)
+}
+
+fn inside(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.path())).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Replaces the driver packs in `state` by those in `new`, and each setting
@@ -295,8 +310,18 @@ pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) ->
     let own = own_folder(state)?;
     let folder = own.join(DRIVER_PACKS);
     fs::create_dir_all(&folder)?;
-    for file in names(&folder) {
-        fs::remove_file(folder.join(file))?;
+    // A disk from elsewhere can let anybody write here. These get the owner that
+    // they have on a new machine.
+    let owner = fs::metadata(new)?;
+    let owned = |path: &Path, mode| {
+        chown(path, Some(owner.uid()), Some(owner.gid()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    };
+    for folder in [state, &state.join("lib"), &own, &folder] {
+        owned(folder, 0o755)?;
+    }
+    for file in inside(&folder)? {
+        fs::remove_file(file)?;
     }
     for pack in packs {
         let file = format!("canaveral-{pack}_{release}.raw");
@@ -305,16 +330,22 @@ pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) ->
     for name in SETTINGS {
         match fs::read_to_string(new.join(name)) {
             Ok(content) => replace(&own.join(name), &content)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) if own.join(name).exists() => owned(&own.join(name), 0o600)?,
+            Err(_) => {}
         }
     }
     Ok(())
 }
 
+/// The name of a file until all of it is on the disk.
+fn unfinished(path: &Path) -> PathBuf {
+    path.with_extension("new")
+}
+
 /// After a power cut there is the old file or the new one, and never none.
 fn replace(path: &Path, content: &str) -> io::Result<()> {
-    let new = path.with_extension("new");
+    let new = unfinished(path);
     match fs::remove_file(&new) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
