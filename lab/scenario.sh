@@ -186,13 +186,17 @@ rm -f "$dir"/serial.* "$dir/monitor/sock"
 node_start "$node" -device qemu-xhci -drive "if=none,id=stick,format=raw,file=$dir/stick.raw" \
   -device usb-storage,drive=stick,bootindex=0 -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 node_wait "$node" "type canaveral.disk=usb and a space" 0 600 || die "the machine does not say that it cannot tell the disks apart"
-off=$(log_size "$node"); echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
-# Do what the message says. The boot menu only shows when a key is pressed in time.
+off=$(log_size "$node")
+# Do what the message says. The boot menu only shows when a key is pressed in
+# time, so press it from the moment of the restart.
+echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null &
 keys() { printf "$1" | socat -t "${2:-3}" - "UNIX-CONNECT:$dir/serial.sock" >/dev/null; }
+menu() { node_log "$node" "$off" | grep -a -q "Reboot Into Firmware"; }
 for _ in $(seq 400); do
   keys ' ' 0.3
-  node_log "$node" "$off" | grep -a -q "Reboot Into Firmware\|Canaveral OS" && break
+  if menu || node_log "$node" "$off" | grep -a -q "Linux version"; then break; fi
 done
+menu || die "the boot menu does not show"
 keys e; keys 'canaveral.disk=usb '; keys '\r'
 node_wait "$node" "Kernel command line: canaveral.disk=usb root=" "$off" 120 || die "the boot menu did not take the choice"
 booted 1 "$off"
