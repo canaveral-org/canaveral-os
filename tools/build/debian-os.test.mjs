@@ -1355,6 +1355,15 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   }
   assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 
+  // With the USB disk chosen, another USB disk can have only the EFI partition.
+  rmSync(join(dir, 'sysrq'));
+  write('data/b259:1', 'S:canaveral/esp\n');
+  assert.equal(start().stdout, 'settle --timeout=30\n');
+  assert.ok(!existsSync(join(dir, 'sysrq')));
+  write('data/b8:4', 'S:canaveral/esp\n');
+  assert.equal(start().stdout, 'settle --timeout=30\n');
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
+
   // The disk of a USB stick comes after the stick itself.
   rmSync(join(dir, 'sysrq'));
   const stick = 'sys/bus/usb/drivers/usb-storage/2-1:1.0';
