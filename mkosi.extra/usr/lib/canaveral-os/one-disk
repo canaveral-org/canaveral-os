@@ -24,7 +24,12 @@ several || exit 0
 while several; do
   # The console may be a serial port that nobody watches, so use the screen too.
   for screen in /dev/console /dev/tty0; do
-    echo "canaveral: two disks hold the same copy of Canaveral OS. Remove the one that this machine should not use, such as a USB stick. It then restarts." >"$screen"
+    printf '%s\n' '' 'canaveral: two disks hold the same copy of Canaveral OS, so this machine waits.' \
+      '  To use the built-in disk: remove the USB stick. The machine then restarts.' \
+      '  To use the USB stick, for example because an install was cut off and the' \
+      '  built-in disk is only half written: restart, hold the space bar until the' \
+      '  boot menu shows, press e, add canaveral.disk=usb at the end of the line and' \
+      '  press Enter. That does not change the built-in disk.' >"$screen"
   done 2>/dev/null
   sleep 10
 done

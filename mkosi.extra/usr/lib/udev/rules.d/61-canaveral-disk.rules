@@ -7,6 +7,12 @@ SUBSYSTEM!="block", GOTO="canaveral_disk_end"
 ENV{DEVTYPE}!="partition", GOTO="canaveral_disk_end"
 ENV{ID_PART_ENTRY_NAME}=="", GOTO="canaveral_disk_end"
 
+# Somebody can choose the USB disk in the boot menu, when both disks hold the
+# same copy and the other one is built in.
+IMPORT{cmdline}="canaveral.disk"
+ENV{canaveral.disk}=="usb", SUBSYSTEMS=="usb", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
+ENV{canaveral.disk}=="usb", GOTO="canaveral_disk_end"
+
 ENV{ID_PART_GPT_AUTO_ROOT_UUID}=="?*", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
 # Some firmware hides its variables from a running system. The names have to do
 # then, and one-disk stops the machine when they fit two disks.
