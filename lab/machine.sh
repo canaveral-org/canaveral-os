@@ -107,6 +107,23 @@ keep() {
 recovery_key() {
   od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' | tr 0123456789abcdef cbdefghijklnrtuv | sed 's/......../&-/g; s/-$//'
 }
+# Carries out plan.json, and keeps what the machine said.
+carry_out() {
+  "$client" install "$dir/keys" "$address" "$dir/plan.json" > "$dir/said" || { cat "$dir/said"; die "the installation failed"; }
+  cat "$dir/said"
+}
+# identified "OPERATOR KEY": the machine has the name and the key that it showed
+# during the installation, and knows this operator.
+identified() {
+  out=$(run "cd /var/lib/canaveral-os && cat machine-id machine-key operator-keys && stat -c '%a %u' machine-id machine-key operator-keys | sort -u")
+  shown=$(printf '%s\n' "$out" | node -e '
+    const crypto = require("node:crypto");
+    const [id, seed, operator, ...modes] = require("node:fs").readFileSync(0, "utf8").trim().split("\n");
+    const der = Buffer.from(`302e020100300506032b657004220420${seed}`, "hex");
+    const key = crypto.createPublicKey(crypto.createPrivateKey({ key: der, format: "der", type: "pkcs8" }));
+    console.log(id, key.export({ format: "der", type: "spki" }).subarray(12).toString("hex"), operator, modes.join());')
+  expect "the machine has the key that it showed" "$shown" "^$(tail -n 1 "$dir/said" | jq -r '[.machineId, .machineKey] | join(" ")') $1 600 0\$"
+}
 refused() { # refused CODE "description"
   if "$client" install "$dir/keys" "$address" "$dir/plan.json" > "$dir/answer"; then die "$2 was accepted"; fi
   expect "$2 is refused" "$(cat "$dir/answer")" "\"code\":\"$1\""

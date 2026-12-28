@@ -7,6 +7,7 @@
 pub mod disks;
 pub mod efi;
 pub mod find;
+pub mod identity;
 pub mod install;
 pub mod keys;
 pub mod link;
