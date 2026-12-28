@@ -16,7 +16,7 @@ udevadm settle --timeout=30
 for _ in 1 2 3 4 5; do
   usb_without_disk || break
   sleep 1
-  udevadm settle --timeout=30
+  udevadm settle --timeout=3
 done
 state_partitions() { grep -lx 'S:canaveral/canaveral-var' /run/udev/data/b* 2>/dev/null; }
 several() { [ "$(state_partitions | grep -c .)" -gt 1 ]; }

@@ -1330,7 +1330,7 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   write(`${stick}/driver`);
   write('late', own);
   write('sleep', `#!/bin/sh\nif [ -e late ]; then mkdir -p ${stick}/host6/target6:0:0/6:0:0:0/block/sda; mv late data/b8:4; else rm data/b8:4; fi\n`, 0o755);
-  assert.equal(start().stdout, 'settle --timeout=30\nsettle --timeout=30\n');
+  assert.equal(start().stdout, 'settle --timeout=30\nsettle --timeout=3\n');
   assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 });
 
