@@ -49,7 +49,7 @@ function machine(t) {
   for (const name of ['flock', 'sync', 'udevadm']) write(name, '#!/bin/sh\n', 0o755);
   // The control interface is not part of this image, so its restart is not there.
   write('systemctl', '#!/bin/sh\n[ "$1" = -q ] && exit 1\necho "$*" > restarts\n', 0o755);
-  write('systemd-pull', '#!/bin/sh\necho "$4" > asked\n[ ! -e problem ] || { cat problem >&2; exit 1; }\ncat list\n', 0o755);
+  write('systemd-pull', '#!/bin/sh\necho "$4" > asked\n[ ! -e problem ] || { cat problem >&2; exit 1; }\n[ ! -e early ] || mv early var/canaveral-os/update.conf\ncat list\n', 0o755);
   write('systemd-sysupdate', '#!/bin/sh\necho "$*" > installed\ncp run/canaveral-os/update.json during\n[ ! -e other ] || mv other var/canaveral-os/update.conf\n[ ! -e fails ] || exit 1\n[ ! -e boots ] || touch "efi/EFI/Linux/$(cat boots)"\n', 0o755);
   const settings = lines => write('var/canaveral-os/update.conf', lines.join('\n') + '\n');
   const list = (...names) => write('list', names.map(name => `${'0'.repeat(64)}  ${name}\n`).join(''));
@@ -84,6 +84,8 @@ test('a machine installs the newest release of its own track and architecture', 
   write('var/canaveral-os/driver-packs/canaveral-network_20261227.4.raw');
   const result = update();
   assert.deepEqual([result.status, result.installs, result.restarts], [0, '20261227.10', true], result.says);
+  // Until it restarts, nobody can ask for a shutdown that would come too late.
+  assert.equal(read('run/canaveral-os/restart'), 'update\n');
   assert.deepEqual(result.report, { schema: 1, state: 'restart-needed', message: 'Release 20261227.10 is installed and starts at the next restart.',
     onTrial: false, track: 'dev', install: 'at-once', pendingVersion: '20261227.10', checkedAt: 1798455600 });
   assert.equal(read('asked'), 'http://10.0.2.2:8080/dev-3/SHA256SUMS\n');
@@ -273,6 +275,19 @@ test('settings that change during an update count before the restart', t => {
   write('other', 'track=dev\ninstall=approval\n');
   assert.deepEqual([update().report.state, boots()], ['restart-needed', ['20261227.4', '20261228.1+3-0']]);
   assert.match(read('var/canaveral-os/update.conf'), /approval/);
+});
+
+test('settings that change before an approved release starts count too', t => {
+  const { disk, write, settings, list, update, boots } = machine(t);
+  // The server has no newer release, but one was installed here before.
+  list('canaveral-stable_20261227.4.boot-x86-64.efi', future);
+  disk('20261227.4', '20261228.1+3-0');
+  settings(['track=stable']);
+  assert.equal(update('--now').restarts, true);
+  write('early', 'install=approval\n');
+  const { restarts, report } = update('--now');
+  assert.deepEqual([restarts, report.state, report.pendingVersion], [false, 'idle', '20261228.1']);
+  assert.deepEqual(boots(), ['20261227.4', '20261228.1+3-0']);
 });
 
 test('a release that makes room for an update is no release to go back to', t => {

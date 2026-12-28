@@ -61,7 +61,7 @@ step "2. see the version and health"
 system "the machine reports itself as healthy" '"health":{"state":"healthy"}'
 expect "its version is known" "$out" '"version":"1"'
 expect "the report is current" "$out" '"state":"current"'
-expect "the machine says what it can be asked" "$out" '"actions":\["restart","update","update-settings","go-back"\]'
+expect "the machine says what it can be asked" "$out" '"update","update-settings","go-back"'
 first=$(boot_id)
 [ "$first" = "$(run "cat /proc/sys/kernel/random/boot_id" | tr -d '\r')" ] || die "the report names another start than $first"
 
@@ -140,4 +140,41 @@ system "the machine reports itself again" "\"bootId\":\"$second\""
 expect "nothing is about to restart" "$out" '"restarting":false'
 out=$(run "journalctl -b -o cat > /run/lines && [ -s /run/lines ] && ! grep -e 'request of canaverald' -e canaveral-os-control@ /run/lines") || die "the reports fill the journal: $out"
 echo "ok: the reports leave nothing in the journal"
+
+step "9. look at the machine"
+look() { # look "description" "pattern" ARGS...
+  _what=$1 _pattern=$2; shift 2
+  out=$(cvl "$*") || die "$_what: $out"
+  expect "$_what" "$out" "$_pattern"
+}
+look "the services show canaverald" '"name":"canaveral-core.service"[^}]*"state":"active"' node services "$id"
+core=$(printf '%s\n' "$out" | sed -n 's/.*"name":"canaveral-core.service"[^}]*"startId":"\([0-9a-f]*\)".*/\1/p')
+[ -n "$core" ] || die "canaverald has no start: $out"
+look "the hardware shows the disk" '"disks":\[{"bytes":[1-9]' node hardware "$id"
+expect "the hardware shows the network port" "$out" '"addresses":\[[^]]*"10.0.2.15/24"[^}]*"kind":"ether"[^}]*"state":"routable"'
+expect "the hardware shows the free room" "$out" '"freeBytes":[1-9]'
+look "the log has lines of the health check" '"text":"canaveral-health: OK release 1' node log "$id" --service canaveral-health.service --lines 20
+look "the log has lines of the kernel" '"from":"kernel"' node log "$id" --lines 500
+cvl "node report $id --output-file /run/operator/report.json" >/dev/null || die "no report"
+run "grep -q spaceBytes /run/operator/report.json && grep -q startId /run/operator/report.json && [ \"\$(stat -c %a /run/operator/report.json)\" = 600 ]" || die "the report is not complete"
+echo "ok: the report holds all parts"
+
+step "10. restart a service"
+refuse "a service that is not on the list" unsupported node restart-service "$id" systemd-journald.service
+refuse "a start of canaverald that is over" changed node restart-service "$id" canaveral-core.service --start-id 00
+accept "the restart of canaverald" node restart-service "$id" canaveral-core.service --start-id "$core"
+_k=0
+until out=$(cvl "node services $id") && printf '%s\n' "$out" | grep -q '"name":"canaveral-core.service"' && ! printf '%s\n' "$out" | grep -q "$core"; do
+  _k=$((_k + 1)); [ "$_k" -lt 40 ] || die "canaverald did not restart: $out"
+  sleep 3
+done
+echo "ok: canaverald runs again"
+refuse "the same restart again" changed node restart-service "$id" canaveral-core.service --start-id "$core"
+expect "the machine itself stays up" "$(run "cat /proc/sys/kernel/random/boot_id")" "$second"
+
+step "11. shut it down"
+accept "the shutdown" node shut-down "$id" --boot-id "$second"
+for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
+[ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
+echo "ok: the machine is off"
 printf '\nALL STEPS PASSED\n'

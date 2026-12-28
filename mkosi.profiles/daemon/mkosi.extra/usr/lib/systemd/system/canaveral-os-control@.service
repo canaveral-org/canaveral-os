@@ -18,19 +18,22 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 UMask=0077
 ProtectSystem=strict
-# The choices for updates are in the second one.
-ReadWritePaths=/run/canaveral-os /var/lib/canaveral-os
+ReadWritePaths=/run/canaveral-os
+# The choices for updates. This can come before the first look for an update.
+StateDirectory=canaveral-os
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-PrivateNetwork=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+# No network, only the local sockets of other services. A network namespace of
+# its own would add nothing, and networkctl refuses to work in one.
 RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -38,6 +41,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# These calls can open sockets that the limit above does not see.
+SystemCallFilter=~@aio
 LimitCORE=0
 MemoryMax=64M
 TasksMax=16
