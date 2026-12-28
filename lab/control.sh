@@ -230,6 +230,16 @@ accept "canaverald starts again" $direct restart-service "$machine" canaveral-co
 system "the cluster is back" "\"bootId\":\"$third\""
 out=$(run "journalctl -b -o cat -u canaveral-os-direct.service")
 expect "the log names the key that asked" "$out" '"operator":"lab"'
+run "cd /var/lib/canaveral-os && mv operator-keys keys-away && systemctl stop canaveral-os-direct.service" || die "cannot take the keys away"
+if out=$(cvl "$direct system $machine 2>&1"); then die "it answers without the keys of its operators: $out"; fi
+echo "ok: it does not answer while the keys are gone"
+run "mv /var/lib/canaveral-os/keys-away /var/lib/canaveral-os/operator-keys" || die "cannot put the keys back"
+_k=0
+until out=$(cvl "$direct system $machine 2>&1"); do
+  _k=$((_k + 1)); [ "$_k" -lt 30 ] || die "it does not answer when the keys are back: $out"
+  sleep 3
+done
+echo "ok: it answers again when the keys are back"
 
 step "12. shut it down"
 accept "the shutdown" node shut-down "$id" --boot-id "$third"

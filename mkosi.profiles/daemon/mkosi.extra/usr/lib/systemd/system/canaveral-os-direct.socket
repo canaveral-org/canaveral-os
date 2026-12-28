@@ -8,10 +8,6 @@ ConditionFileNotEmpty=/var/lib/canaveral-os/operator-keys
 ListenStream=7392
 # One process answers everybody, so that it can drop those who show no key.
 Accept=no
-# When the service cannot start, whoever waits here must not make it try all
-# the time. This slows it down, and does not close the port for good.
-PollLimitIntervalSec=1min
-PollLimitBurst=5
 
 [Install]
 WantedBy=sockets.target

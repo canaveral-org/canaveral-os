@@ -1,7 +1,5 @@
 [Unit]
 Description=Answer operators who reach this machine without its cluster
-# The keys may be taken away while the port is open.
-ConditionFileNotEmpty=/var/lib/canaveral-os/operator-keys
 # Whoever keeps connecting cannot turn it off by making it fail.
 StartLimitIntervalSec=0
 
@@ -19,7 +17,8 @@ LoadCredential=machine-key:/var/lib/canaveral-os/machine-key
 LoadCredential=operator-keys:/var/lib/canaveral-os/operator-keys
 Restart=on-failure
 RestartSec=5s
-# Damaged keys do not get better, and each attempt is a line in the journal.
+# Without good keys each attempt fails and is a line in the journal, so they
+# become rare. A condition here would close the port until the next start.
 RestartSteps=5
 RestartMaxDelaySec=1min
 CapabilityBoundingSet=
