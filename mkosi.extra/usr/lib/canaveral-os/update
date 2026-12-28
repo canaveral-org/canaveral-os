@@ -111,6 +111,8 @@ restart() {
   say "$1"
   status restart-needed "$1"
   [ "$(setting restart)" != no ] || exit 0
+  # canaverald takes no other restart or shutdown while this is there.
+  (set -C; echo update > "$run/restart") 2>/dev/null || :
   # The unit belongs to the control interface, which then can still answer.
   if systemctl -q cat canaveral-os-restart.timer 2>/dev/null; then
     systemctl start --no-block canaveral-os-restart.timer

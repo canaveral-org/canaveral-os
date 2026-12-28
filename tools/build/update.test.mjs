@@ -84,6 +84,8 @@ test('a machine installs the newest release of its own track and architecture', 
   write('var/canaveral-os/driver-packs/canaveral-network_20261227.4.raw');
   const result = update();
   assert.deepEqual([result.status, result.installs, result.restarts], [0, '20261227.10', true], result.says);
+  // Until it restarts, nobody can ask for a shutdown that would come too late.
+  assert.equal(read('run/canaveral-os/restart'), 'update\n');
   assert.deepEqual(result.report, { schema: 1, state: 'restart-needed', message: 'Release 20261227.10 is installed and starts at the next restart.',
     onTrial: false, track: 'dev', install: 'at-once', pendingVersion: '20261227.10', checkedAt: 1798455600 });
   assert.equal(read('asked'), 'http://10.0.2.2:8080/dev-3/SHA256SUMS\n');
