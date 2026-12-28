@@ -20,8 +20,6 @@ struct ThisMachine {
 
 impl Host for ThisMachine {
     fn look(&self) -> io::Result<(Machine, Vec<Disk>)> {
-        // A disk that was plugged in a moment ago may not have its name yet.
-        Command::new("udevadm").args(["settle", "--timeout=10"]).status()?;
         Ok((Machine::read(&self.system, &self.packs), self.system.disks()?))
     }
 
@@ -32,7 +30,7 @@ impl Host for ThisMachine {
         packs: &[String],
         step: &mut dyn FnMut(install::Step),
     ) -> Result<Option<String>, install::Trouble> {
-        install::install(plan, disk, packs, step)
+        install::install(&self.system, plan, disk, packs, step)
     }
 
     fn restart(&self) {

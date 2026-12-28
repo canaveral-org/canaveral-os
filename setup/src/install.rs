@@ -7,7 +7,7 @@
 //! When the machine keeps its data, only the other partitions are replaced. The
 //! data stays in the table all the time, so this can start again too.
 use crate::{
-    disks::Disk,
+    disks::{Disk, System},
     efi, keys, names,
     plan::{refusal, Data, Keep, New, Plan, Refusal},
 };
@@ -30,6 +30,9 @@ const KEY: &str = "/run/canaveral-setup/recovery-key";
 const DEFINITIONS: &str = "/usr/lib/canaveral-setup/repart.d";
 const ENCRYPTED: &str = "/usr/lib/canaveral-setup/encrypted.d";
 const PACKS: &str = "/var/lib/canaveral-os/driver-packs";
+/// How to mount the data on a disk that can come from anywhere. The last one
+/// keeps every path on that disk.
+const FOREIGN: &str = "nosuid,nodev,noexec,nosymfollow";
 /// What somebody set on the connection screen of this machine, if anything.
 const CONNECTION: &str = "/run/canaveral-os/connection.json";
 
@@ -62,6 +65,7 @@ struct Made {
 
 /// Returns a warning when the firmware does not know the new disk.
 pub fn install(
+    system: &System,
     plan: &Plan,
     disk: &Disk,
     packs: &[String],
@@ -69,6 +73,10 @@ pub fn install(
 ) -> Result<Option<String>, Trouble> {
     let release = &plan.release;
     prepare(plan, packs).map_err(|error| format!("could not prepare the files: {error}"))?;
+    // That took a while. From here on the disk stays open, so its name cannot
+    // go to another disk, and it must still be what was approved.
+    let held = system.hold(disk).map_err(|error| changed(disk, &format!(" ({error})")))?;
+    let held = held.ok_or_else(|| changed(disk, ""))?;
     let mut repart = Command::new("systemd-repart");
     repart.args(["--dry-run=no", "--seed=random", "--json=short"]).arg(format!("--definitions={DEFINITIONS}"));
     let kept = match &plan.data {
@@ -114,19 +122,35 @@ pub fn install(
 
     step(Step::Finishing);
     if let Some(kept) = kept {
+        if !held.is_there() {
+            return Err("the disk went away".into());
+        }
         kept.update(packs, release)?;
     }
     let _ = fs::remove_file(KEY);
     // Last, because without a boot loader the machine starts from the medium.
     let (id, boot) = partition("esp")?;
-    with_mounted(&boot, "vfat", "umask=0077", |boot| {
-        run(Command::new("bootctl").arg("install").arg(format!("--esp-path={}", boot.display()))).map(drop)
+    let known = with_mounted(&boot, "vfat", "umask=0077", |boot| {
+        let install = |more: &[&str]| {
+            run(Command::new("bootctl").arg("install").arg(format!("--esp-path={}", boot.display())).args(more))
+        };
+        install(&["--no-variables"])?;
+        // Some firmware refuses to note the disk, and still starts from it.
+        Ok(install(&[]))
     })?;
     // SAFETY: this has no arguments and cannot fail.
     unsafe { libc::sync() };
-    Ok(efi::start_once_from(&id)
+    Ok(known
+        .and_then(|_| efi::start_once_from(&id).map_err(|error| error.to_string()))
         .err()
         .map(|error| format!("{error}. If the machine starts from the install medium again, remove the medium.")))
+}
+
+fn changed(disk: &Disk, why: &str) -> Trouble {
+    Trouble::Refused(refusal(
+        "disk_changed",
+        format!("The disk {} changed or went away since you looked at it{why}. Look at it again.", disk.id),
+    ))
 }
 
 /// Binds a key to the security chip of this machine. Register 7 holds the
@@ -147,35 +171,51 @@ struct Kept {
 impl Kept {
     const OPEN: &'static str = "canaveral-kept";
 
-    /// Finds the key that opens the data, before anything is written.
+    /// Finds the key that opens the data, and tries the data with it. This only
+    /// reads, so that a refusal leaves the disk as it was.
     fn find(disk: &Disk, keep: &Keep) -> Result<Self, Trouble> {
         let state = disk.state.as_ref().ok_or("the disk holds no data to keep")?;
         let kept = Self { partition: Path::new("/dev").join(&state.partition), encrypted: state.encrypted };
-        if !kept.encrypted {
-            return Ok(kept);
-        }
-        for key in &keep.recovery_keys {
-            write_key(key)?;
-            if kept.with_state(|_| Ok(())).is_ok() {
-                return Ok(kept);
+        if kept.encrypted {
+            let mut opens = false;
+            for key in &keep.recovery_keys {
+                write_key(key)?;
+                opens = kept.opened(true, |_| Ok(())).is_ok();
+                if opens {
+                    break;
+                }
+            }
+            if !opens {
+                return Err(Trouble::Refused(refusal(
+                    "wrong_recovery_key",
+                    "None of the recovery keys opens the data on this disk. Nothing was changed.",
+                )));
             }
         }
-        Err(Trouble::Refused(refusal(
-            "wrong_recovery_key",
-            "None of the recovery keys opens the data on this disk. Nothing was changed.",
-        )))
+        // Linux repairs a file system even for somebody who only reads, unless
+        // its device cannot be written. An encrypted one already is like that.
+        let options = if kept.encrypted { "ro,noload" } else { "ro,noload,loop" };
+        let tried = kept.opened(true, |device| {
+            with_mounted(device, "ext4", &format!("{FOREIGN},{options}"), |state| {
+                pack_folder(state).map(drop).map_err(|error| error.to_string())
+            })
+        });
+        tried.map(|()| kept).map_err(|error| {
+            Trouble::Refused(refusal(
+                "unusable_data",
+                format!("The data on this disk cannot be used: {error}. Nothing was changed."),
+            ))
+        })
     }
 
-    fn with_state<T>(&self, work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-        let mount = |device: &Path| with_mounted(device, "ext4", "nosuid,nodev", work);
+    /// Does something with the device that holds the file system.
+    fn opened<T>(&self, read_only: bool, work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
         if !self.encrypted {
-            return mount(&self.partition);
+            return work(&self.partition);
         }
-        run(Command::new("systemd-cryptsetup")
-            .args(["attach", Self::OPEN])
-            .arg(&self.partition)
-            .args([KEY, "luks,headless=true,tries=1"]))?;
-        let done = mount(&Path::new("/dev/mapper").join(Self::OPEN));
+        let options = if read_only { "luks,headless=true,tries=1,read-only" } else { "luks,headless=true,tries=1" };
+        run(Command::new("systemd-cryptsetup").args(["attach", Self::OPEN]).arg(&self.partition).args([KEY, options]))?;
+        let done = work(&Path::new("/dev/mapper").join(Self::OPEN));
         let closed = run(Command::new("systemd-cryptsetup").args(["detach", Self::OPEN]));
         let done = done?;
         closed.map(|_| done)
@@ -185,28 +225,11 @@ impl Kept {
     /// this machine needs the key, which can be another chip than before.
     fn update(&self, packs: &[String], release: &str) -> Result<(), String> {
         let new = Path::new(WORK).join("var/lib/canaveral-os");
-        self.with_state(|state| {
-            let change = || -> io::Result<()> {
-                let kept = state.join("lib/canaveral-os");
-                let folder = kept.join("driver-packs");
-                fs::create_dir_all(&folder)?;
-                for file in names(&folder) {
-                    fs::remove_file(folder.join(file))?;
-                }
-                for pack in packs {
-                    let file = format!("canaveral-{pack}_{release}.raw");
-                    fs::copy(new.join("driver-packs").join(&file), folder.join(&file))?;
-                }
-                if let Ok(settings) = fs::read_to_string(new.join("connection.json")) {
-                    let to = kept.join("connection.json");
-                    match fs::remove_file(&to) {
-                        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                        _ => private(&to, &settings)?,
-                    }
-                }
-                Ok(())
-            };
-            change().map_err(|error| format!("could not give the machine its driver packs: {error}"))
+        self.opened(false, |device| {
+            with_mounted(device, "ext4", FOREIGN, |state| {
+                give(&new, state, packs, release)
+                    .map_err(|error| format!("could not give the machine its driver packs: {error}"))
+            })
         })?;
         if self.encrypted {
             // First on its own. Together with a new key, systemd leaves the key
@@ -219,6 +242,44 @@ impl Kept {
         }
         Ok(())
     }
+}
+
+/// The folder for the driver packs in the data of a machine. A disk from
+/// elsewhere can hold anything there, such as a link to the files of the medium.
+fn pack_folder(state: &Path) -> io::Result<PathBuf> {
+    let mut folder = state.to_owned();
+    for part in ["lib", "canaveral-os", "driver-packs"] {
+        folder.push(part);
+        match fs::symlink_metadata(&folder) {
+            Ok(about) if about.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Err(io::Error::other(format!("its {part} is not a folder"))),
+        }
+    }
+    Ok(folder)
+}
+
+/// Replaces the driver packs in `state` by those in `new`, and the connection
+/// if somebody set one on this machine.
+pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) -> io::Result<()> {
+    let folder = pack_folder(state)?;
+    fs::create_dir_all(&folder)?;
+    for file in names(&folder) {
+        fs::remove_file(folder.join(file))?;
+    }
+    for pack in packs {
+        let file = format!("canaveral-{pack}_{release}.raw");
+        fs::copy(new.join("driver-packs").join(&file), folder.join(&file))?;
+    }
+    if let Ok(settings) = fs::read_to_string(new.join("connection.json")) {
+        let to = folder.with_file_name("connection.json");
+        match fs::remove_file(&to) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => private(&to, &settings)?,
+        }
+    }
+    Ok(())
 }
 
 fn write_key(key: &str) -> Result<(), String> {

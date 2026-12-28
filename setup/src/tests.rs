@@ -1,12 +1,12 @@
 //! A made-up machine, described by files as the kernel and udev do it.
 use crate::{
     disks::{Disk, System},
-    install::{Step, Trouble},
+    install::{give, Step, Trouble},
     keys::{hex, random, Medium},
     link::{client, connect, public_of, ClientLink},
     machine::Machine,
     plan::{Data, Keep, New, Plan, Target},
-    serve::{Description, Host, Progress, Reply, Request, Setup, Stage},
+    serve::{Description, Host, Progress, Reply, Request, Setup, Stage, MOST_STRANGERS},
 };
 use std::{
     fs, io,
@@ -65,6 +65,7 @@ impl Fake {
         let directory = format!("sys/block/{name}");
         self.device(name, &directory, number, bytes, udev);
         self.write(&format!("{directory}/ro"), "0\n");
+        self.write(&format!("{directory}/diskseq"), &format!("{}\n", number.replace(':', "")));
         self.write(&format!("dev/{name}"), "");
         fs::File::options().write(true).open(self.0.path().join("dev").join(name)).unwrap().set_len(bytes).unwrap();
     }
@@ -104,6 +105,80 @@ fn describes_a_disk_by_what_its_hardware_says() {
     let device = fs::File::options().write(true).open(fake.0.path().join("dev/nvme0n1")).unwrap();
     device.write_all_at(b"EFI PART", SIZE - 512).unwrap();
     assert_ne!(fake.system().disks().unwrap()[0].contents.digest, digest);
+}
+
+#[test]
+fn a_disk_without_a_partition_table_can_still_be_full() {
+    use std::os::unix::fs::FileExt;
+    let fake = Fake::new();
+    let path = fake.0.path().join("dev/nvme0n1");
+    // Where the first partition was, and data in the middle.
+    for (start, length) in [((1 << 20) + 1024, 1), (SIZE / 2, 200 << 20)] {
+        let device = fs::File::options().write(true).open(&path).unwrap();
+        device.set_len(0).unwrap();
+        device.set_len(SIZE).unwrap();
+        assert!(fake.system().disks().unwrap()[0].contents.blank);
+        for at in (start..start + length).step_by(32 << 10) {
+            device.write_all_at(b"x", at).unwrap();
+        }
+        assert!(!fake.system().disks().unwrap()[0].contents.blank);
+    }
+}
+
+#[test]
+fn a_disk_that_took_the_name_of_the_approved_one_is_not_written() {
+    let fake = Fake::new();
+    let system = fake.system();
+    let approved = system.disks().unwrap().remove(0);
+    assert_eq!(approved.name, "nvme0n1");
+    {
+        let held = system.hold(&approved).unwrap().unwrap();
+        assert!(held.is_there());
+        fake.write("sys/block/nvme0n1/diskseq", "9\n");
+        assert!(!held.is_there());
+    }
+    // It looks the same in everything but the number that the kernel gave it.
+    assert!(system.hold(&approved).unwrap().is_none());
+    fake.write("sys/block/nvme0n1/diskseq", "2590\n");
+    assert!(system.hold(&approved).unwrap().is_some());
+
+    // The same disk, which somebody started to use.
+    fake.write(
+        "proc/self/mountinfo",
+        "22 1 8:1 / / ro - erofs /dev/root ro\n30 22 259:0 / /mnt rw - ext4 /dev/nvme0n1 rw\n",
+    );
+    assert!(system.hold(&approved).unwrap().is_none());
+    fs::remove_file(fake.0.path().join("dev/nvme0n1")).unwrap();
+    assert!(system.hold(&approved).is_err());
+}
+
+#[test]
+fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
+    let fake = tempfile::tempdir().unwrap();
+    let (new, state, medium) = (fake.path().join("new"), fake.path().join("state"), fake.path().join("medium"));
+    for folder in [&new.join("driver-packs"), &state.join("lib/canaveral-os/driver-packs"), &medium] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(new.join("driver-packs/canaveral-wifi_7.raw"), "new").unwrap();
+    fs::write(new.join("connection.json"), "{}").unwrap();
+    fs::write(medium.join("canaveral_7.efi"), "medium").unwrap();
+    let folder = state.join("lib/canaveral-os/driver-packs");
+    fs::write(folder.join("canaveral-network_6.raw"), "old").unwrap();
+    let packs = ["wifi".to_owned()];
+
+    give(&new, &state, &packs, "7").unwrap();
+    assert_eq!(crate::names(&folder), ["canaveral-wifi_7.raw"]);
+    assert_eq!(fs::read_to_string(folder.with_file_name("connection.json")).unwrap(), "{}");
+
+    for part in ["lib/canaveral-os/driver-packs", "lib/canaveral-os", "lib"] {
+        let part = state.join(part);
+        fs::remove_dir_all(&part).unwrap();
+        symlink(&medium, &part).unwrap();
+        assert!(give(&new, &state, &packs, "7").unwrap_err().to_string().contains("is not a folder"));
+        assert_eq!(crate::names(&medium), ["canaveral_7.efi"]);
+        fs::remove_file(&part).unwrap();
+        fs::create_dir(&part).unwrap();
+    }
 }
 
 #[test]
@@ -403,6 +478,20 @@ fn a_failed_installation_says_so_and_does_not_restart() {
     assert!(end.problem.unwrap().message.contains("the disk is broken"));
     assert_eq!(lab.look().progress.stage, Stage::Failed);
     assert!(lab.restarted.recv_timeout(Duration::from_secs(4)).is_err());
+}
+
+#[test]
+fn somebody_who_only_waits_cannot_keep_the_operator_out() {
+    let lab = Lab::new(Ok(None));
+    let waiting: Vec<_> = (0..2 * MOST_STRANGERS).map(|_| TcpStream::connect(lab.address).unwrap()).collect();
+    assert_eq!(lab.look().progress.stage, Stage::Waiting);
+    // The operator's own connections do not make room for others.
+    let mut link = lab.link();
+    let more: Vec<_> = (0..2 * MOST_STRANGERS).map(|_| TcpStream::connect(lab.address).unwrap()).collect();
+    assert_eq!(lab.look().progress.stage, Stage::Waiting);
+    link.send(&Request::Describe).unwrap();
+    assert!(matches!(link.receive().unwrap(), Some(Reply::Description(_))));
+    drop((waiting, more));
 }
 
 #[test]

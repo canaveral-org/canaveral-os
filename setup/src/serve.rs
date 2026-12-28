@@ -9,17 +9,17 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     io,
-    net::{TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Condvar, Mutex,
-    },
+    net::{Shutdown, TcpListener, TcpStream},
+    sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 
-const MOST_CONNECTIONS: usize = 8;
-const PATIENCE: Duration = Duration::from_secs(60);
+/// Connections of somebody who has not shown the operator's key yet.
+pub(crate) const MOST_STRANGERS: usize = 32;
+/// The operator's CLI needs a fraction of a second.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How often a waiting CLI hears that the machine is still there.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
 
@@ -119,18 +119,25 @@ impl<H: Host> Setup<H> {
 
     pub fn listen(self: &Arc<Self>, listener: &TcpListener) -> Result<(), String> {
         let config = crate::link::server(&self.medium.key, &self.medium.operator)?;
-        let connections = Arc::new(AtomicUsize::new(0));
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            // Somebody without the key can occupy a connection only briefly.
-            if connections.fetch_add(1, Ordering::SeqCst) >= MOST_CONNECTIONS {
-                connections.fetch_sub(1, Ordering::SeqCst);
-                continue;
+        let strangers = Arc::new(Mutex::new(VecDeque::<(usize, TcpStream)>::new()));
+        for (number, stream) in listener.incoming().enumerate() {
+            let Ok((stream, same)) = stream.and_then(|stream| Ok((stream.try_clone()?, stream))) else { continue };
+            {
+                let mut strangers = strangers.lock().expect("no thread panics");
+                // The new one can be the operator. Whoever has been silent for
+                // longest is not, so nobody can keep the operator out by waiting.
+                if strangers.len() >= MOST_STRANGERS {
+                    if let Some((_, oldest)) = strangers.pop_front() {
+                        let _ = oldest.shutdown(Shutdown::Both);
+                    }
+                }
+                strangers.push_back((number, same));
             }
-            let (setup, config, connections) = (self.clone(), config.clone(), connections.clone());
+            let (setup, config, strangers) = (self.clone(), config.clone(), strangers.clone());
             std::thread::spawn(move || {
-                let _ = limit(&stream).and_then(|()| accept(config, stream)).and_then(|mut link| setup.talk(&mut link));
-                connections.fetch_sub(1, Ordering::SeqCst);
+                let link = accept(config, stream, HANDSHAKE);
+                strangers.lock().expect("no thread panics").retain(|(other, _)| *other != number);
+                let _ = link.and_then(|mut link| setup.talk(&mut link));
             });
         }
         Ok(())
@@ -276,10 +283,4 @@ impl<H: Host> Setup<H> {
             said = Some(progress);
         }
     }
-}
-
-fn limit(stream: &TcpStream) -> io::Result<()> {
-    stream.set_read_timeout(Some(PATIENCE))?;
-    stream.set_write_timeout(Some(PATIENCE))?;
-    stream.set_nodelay(true)
 }

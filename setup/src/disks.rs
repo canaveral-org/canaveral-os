@@ -7,12 +7,18 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 /// Room for the boot partition, two system slots and 1 GB of state.
 pub const SMALLEST: u64 = 6 << 30;
 /// A partition table sits in the first and the last MiB of a disk.
 const EDGE: u64 = 1 << 20;
+/// Of a disk with nothing in those, this much is read from the start, where the
+/// first partition was, and this many pieces from all over the disk.
+const START: u64 = 16 << 20;
+const PIECES: u64 = 128;
+const PIECE: u64 = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +37,25 @@ pub struct Disk {
     /// Why this disk cannot be chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The kernel counts the disks that it finds and uses no number twice. A
+    /// name can go to another disk, and then this is different.
+    #[serde(skip)]
+    pub sequence: String,
+}
+
+/// A disk that stays open while it is written. Until it is closed, the kernel
+/// gives its name to no other disk.
+pub struct Held<'a> {
+    system: &'a System,
+    disk: &'a Disk,
+    _open: File,
+}
+
+impl Held<'_> {
+    /// Whether the name still leads to this disk.
+    pub fn is_there(&self) -> bool {
+        self.system.sequence(&self.disk.name) == self.disk.sequence
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +105,29 @@ impl System {
 
     pub fn path(&self, path: &str) -> PathBuf {
         self.root.join(path)
+    }
+
+    /// Waits until udev has described what was plugged in a moment ago.
+    fn settle(&self) -> io::Result<()> {
+        if self.root == Path::new("/") && !Command::new("udevadm").args(["settle", "--timeout=10"]).status()?.success()
+        {
+            return Err(io::Error::other("its devices keep changing"));
+        }
+        Ok(())
+    }
+
+    fn sequence(&self, disk: &str) -> String {
+        text(self.path(&format!("sys/block/{disk}/diskseq")))
+    }
+
+    /// Opens the disk that `disks` returned, and says whether it is still that
+    /// disk and nothing about it changed. The order matters: once it is open,
+    /// its name stays, and only then udev's description surely belongs to it.
+    pub fn hold<'a>(&'a self, disk: &'a Disk) -> io::Result<Option<Held<'a>>> {
+        let open = File::open(self.path(&format!("dev/{}", disk.name)))?;
+        self.settle()?;
+        let same = !disk.sequence.is_empty() && self.disks()?.contains(disk);
+        Ok(same.then_some(Held { system: self, disk, _open: open }))
     }
 
     /// What udev found out about a block device.
@@ -148,6 +196,8 @@ impl System {
 
     /// All disks, with a reason for each one that cannot be chosen.
     pub fn disks(&self) -> io::Result<Vec<Disk>> {
+        // The list is still useful when some device never comes to rest.
+        let _ = self.settle();
         let (medium, in_use) = (self.medium()?, self.in_use()?);
         let mut disks = Vec::new();
         for name in names(self.path("sys/block")) {
@@ -160,6 +210,7 @@ impl System {
             {
                 continue;
             }
+            let sequence = self.sequence(&name);
             let about = self.properties(&device);
             let property = |name: &str| about.get(name).cloned().unwrap_or_default();
             let id = property("ID_SERIAL");
@@ -175,6 +226,7 @@ impl System {
                 Ok(contents) => (contents, None),
                 Err(error) => (Contents::default(), Some(format!("it cannot be read: {error}"))),
             };
+            let state = self.state(&name);
             let refused = if medium.contains(&name) {
                 Some("this machine started from it".to_owned())
             } else if in_use.contains(&name) || held {
@@ -185,11 +237,13 @@ impl System {
                 Some(format!("it is smaller than {} GB", SMALLEST >> 30))
             } else if id.is_empty() {
                 Some("it has no serial number, so it could be mistaken for another disk".to_owned())
+            } else if sequence.is_empty() || sequence != self.sequence(&name) {
+                Some("it was replaced a moment ago".to_owned())
             } else {
                 unreadable
             };
             disks.push(Disk {
-                state: self.state(&name),
+                state,
                 id,
                 model,
                 bytes,
@@ -197,6 +251,7 @@ impl System {
                 name,
                 contents,
                 refused,
+                sequence,
             });
         }
         for index in 0..disks.len() {
@@ -244,7 +299,7 @@ impl System {
         disk.read_exact(&mut edges[..edge as usize])?;
         disk.seek(SeekFrom::Start(bytes - edge))?;
         disk.read_exact(&mut edges[edge as usize..])?;
-        let empty = edges.iter().all(|&byte| byte == 0);
+        let empty = is_zero(&edges) && is_empty_inside(&mut disk, bytes)?;
         edges.extend(bytes.to_le_bytes());
 
         let device = self.path(&format!("sys/block/{name}"));
@@ -273,6 +328,25 @@ impl System {
             partitions: partitions.into_iter().map(|(_, partition)| partition).collect(),
         })
     }
+}
+
+fn is_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| byte == 0)
+}
+
+/// Somebody can have erased only the partition table of a full disk.
+fn is_empty_inside(disk: &mut File, bytes: u64) -> io::Result<bool> {
+    let whole = (0, START.min(bytes));
+    let pieces = (1..=PIECES).map(|index| (bytes / (PIECES + 1) * index, PIECE.min(bytes / (PIECES + 1))));
+    for (start, length) in std::iter::once(whole).chain(pieces) {
+        let mut piece = vec![0; length as usize];
+        disk.seek(SeekFrom::Start(start))?;
+        disk.read_exact(&mut piece)?;
+        if !is_zero(&piece) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn connection(name: &str, bus: &str) -> String {

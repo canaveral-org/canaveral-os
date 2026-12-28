@@ -24,12 +24,15 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::TcpStream,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 pub const PORT: u16 = 7391;
 const PROTOCOL: &[u8] = b"canaveral-setup/1";
 /// A join code with many control nodes is about 170 KB.
 const LONGEST_MESSAGE: u64 = 512 * 1024;
+/// How long the machine waits for the operator, once it knows them.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 struct OnlyKey {
@@ -153,7 +156,8 @@ struct Keys {
 
 fn keys(own: &str, other: &str) -> Result<Keys, String> {
     // Deprecated because a recording could be read by a later quantum computer.
-    // The one secret on this link is a join code, which works once and expires.
+    // A join code works once and expires, so it is worthless by then. A recovery
+    // key is not, for somebody who then also has the disk.
     #[allow(deprecated)]
     let provider = Arc::new(provider::default_provider());
     let bad = "a key of the install medium is damaged";
@@ -208,7 +212,38 @@ pub struct Link<S: Read + Write>(BufReader<S>);
 pub type ServerLink = Link<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>;
 pub type ClientLink = Link<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>;
 
-fn finish<D>(connection: &mut rustls::ConnectionCommon<D>, stream: &mut TcpStream) -> io::Result<()> {
+/// A stream for something that has to be over at a certain moment, also when the
+/// other side sends one byte at a time.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Until<'_> {
+    fn left(&self) -> io::Result<Option<Duration>> {
+        match self.1.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(io::ErrorKind::TimedOut.into()),
+            left => Ok(Some(left)),
+        }
+    }
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.set_read_timeout(self.left()?)?;
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Until<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.set_write_timeout(self.left()?)?;
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn finish<D>(connection: &mut rustls::ConnectionCommon<D>, stream: &mut (impl Read + Write)) -> io::Result<()> {
     while connection.is_handshaking() {
         connection.complete_io(stream)?;
     }
@@ -218,9 +253,13 @@ fn finish<D>(connection: &mut rustls::ConnectionCommon<D>, stream: &mut TcpStrea
     Ok(())
 }
 
-pub fn accept(config: Arc<ServerConfig>, mut stream: TcpStream) -> io::Result<ServerLink> {
+/// Gives the other side `limit` to show that it is the operator.
+pub fn accept(config: Arc<ServerConfig>, stream: TcpStream, limit: Duration) -> io::Result<ServerLink> {
     let mut connection = rustls::ServerConnection::new(config).map_err(io::Error::other)?;
-    finish(&mut connection, &mut stream)?;
+    stream.set_nodelay(true)?;
+    finish(&mut connection, &mut Until(&stream, Instant::now() + limit))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_write_timeout(Some(PATIENCE))?;
     Ok(Link(BufReader::new(rustls::StreamOwned::new(connection, stream))))
 }
 
@@ -274,7 +313,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let config = server(machine.0, machine.1).unwrap();
         let there = std::thread::spawn(move || {
-            let mut link = accept(config, listener.accept().unwrap().0)?;
+            let mut link = accept(config, listener.accept().unwrap().0, PATIENCE)?;
             let question = link.receive::<String>()?;
             link.send(&"answer")?;
             Ok(question)
@@ -308,6 +347,31 @@ mod tests {
         assert!(answer.is_err());
         let (question, _) = talk((&medium, &operator_public), (&operator, &stranger_public));
         assert!(question.is_err());
+    }
+
+    #[test]
+    fn somebody_who_sends_one_byte_at_a_time_gets_no_extra_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let config = server(&pair().0, &pair().1).unwrap();
+        let there = std::thread::spawn(move || {
+            let start = Instant::now();
+            let end = accept(config, listener.accept().unwrap().0, Duration::from_millis(500));
+            (end.err().map(|error| error.kind()), start.elapsed())
+        });
+        // The start of a TLS message of 16 KB.
+        let mut message = vec![0; 200];
+        message[..5].copy_from_slice(&[22, 3, 1, 64, 0]);
+        message[5] = 1;
+        for byte in message {
+            if there.is_finished() || slow.write_all(&[byte]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (error, time) = there.join().unwrap();
+        assert!(matches!(error, Some(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)), "{error:?}");
+        assert!(time < Duration::from_secs(5), "{time:?}");
     }
 
     #[test]
