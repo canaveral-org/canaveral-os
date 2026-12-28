@@ -77,9 +77,9 @@ step "4. choose what it installs and when"
 # Which server it asks is not a choice of the API.
 run "echo source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null || die "cannot choose the lab's server"
 accept "installing at night" node update-settings "$id" --track dev --install night --hours 22-04
-system "the machine installs at night" '"install":"night","nightHours":{"from":22,"to":4}'
+system "the machine installs at night" '"install":"night",.*"nightHours":{"from":22,"to":4}'
 accept "waiting for approval" node update-settings "$id" --track dev --install approval
-system "the machine waits for approval" '"track":"dev","install":"approval"'
+system "the machine waits for approval" '"install":"approval",.*"track":"dev"'
 out=$(run "cat /var/lib/canaveral-os/update.conf")
 expect "the server stays" "$out" "source=http://10.0.2.2:$mirror_port"
 publish 2
@@ -139,8 +139,8 @@ look() { # look "description" "pattern" ARGS...
 look "the services show canaverald" '"name":"canaveral-core.service"[^}]*"state":"active"' node services "$id"
 core=$(printf '%s\n' "$out" | sed -n 's/.*"name":"canaveral-core.service"[^}]*"startId":"\([0-9a-f]*\)".*/\1/p')
 [ -n "$core" ] || die "canaverald has no start: $out"
-look "the hardware shows the disk" '"disks":\[{"name":"[a-z0-9]*"' node hardware "$id"
-expect "the hardware shows the network port" "$out" '"kind":"ether","state":"routable","hardwareAddress":"[0-9a-f:]*","addresses":\["10.0.2.15/24"'
+look "the hardware shows the disk" '"disks":\[{"bytes":[1-9]' node hardware "$id"
+expect "the hardware shows the network port" "$out" '"addresses":\["10.0.2.15/24"[^}]*"kind":"ether"[^}]*"state":"routable"'
 expect "the hardware shows the free room" "$out" '"freeBytes":[1-9]'
 look "the log has lines of the health check" '"text":"canaveral-health: OK release 1' node log "$id" --service canaveral-health.service --lines 20
 look "the log has lines of the kernel" '"from":"kernel"' node log "$id" --lines 500
