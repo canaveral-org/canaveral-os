@@ -1,10 +1,45 @@
 #!/bin/sh
 # A driver pack is a system extension in /var/lib/extensions for one release.
-# systemd-sysext activates the packs of this release. Let the next update fetch
-# the same packs and, unless called with --select, load the drivers they bring.
+# systemd-sysext activates the packs of this release, but none at all when it
+# cannot read one of them.
+#   --check   set damaged packs aside, before systemd-sysext reads them
+#   --select  let the next update fetch the packs that this machine has
+#   (none)    also load the drivers that the active packs bring
+# A pack that was set aside still counts: the next release brings a new copy.
 set -eu
+packs=/var/lib/extensions
+
+readable() { # readable FILE NAME: whether systemd-sysext can use FILE as pack NAME
+  mount -t erofs -o ro,loop "$1" "$mnt" 2>/dev/null || return 1
+  found=1
+  [ ! -s "$mnt/usr/lib/extension-release.d/extension-release.$2" ] || found=0
+  umount "$mnt"
+  return "$found"
+}
+
+if [ "${1:-}" = --check ]; then
+  mnt=/run/canaveral-driver-pack
+  mkdir -p "$mnt"
+  for name in network storage wifi; do
+    for file in "$packs"/canaveral-"$name"_*.raw "$packs"/canaveral-"$name"_*.raw.damaged; do
+      [ -e "$file" ] || continue
+      pack=${file%.damaged}
+      id=${pack##*/}
+      id=${id%.raw}
+      if readable "$file" "$id"; then
+        # It was a passing fault.
+        [ "$file" = "$pack" ] || [ -e "$pack" ] || mv "$file" "$pack"
+      elif [ "$file" = "$pack" ]; then
+        mv -f "$file" "$pack.damaged"
+        echo "canaveral-driver-packs: warning: $id is damaged and set aside" >/dev/console
+      fi
+    done
+  done
+  exit 0
+fi
+
 for name in network storage wifi; do
-  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
+  for pack in "$packs"/canaveral-"$name"_*.raw*; do
     [ -e "$pack" ] || continue
     feature=/run/sysupdate.d/driver-$name.feature.d
     mkdir -p "$feature"
