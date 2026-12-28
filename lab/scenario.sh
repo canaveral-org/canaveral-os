@@ -31,7 +31,7 @@ check_lease() {
 }
 
 step "1. install and boot release 1"
-# QEMU's monitor presses the power button at the end. Only the owner may use it.
+# QEMU's monitor resets the machine and presses its power button. Only the owner may use it.
 mkdir -m 700 "$dir/monitor"
 node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
   -monitor "unix:$dir/monitor/sock,server=on,wait=off"
@@ -74,7 +74,9 @@ publish 2
 update
 out=$(run "ls /efi/EFI/Linux")
 expect "release 2 staged with 3 tries" "$out" 'canaveral_2+3-0\.efi'
-reboot_node; off=$reboot_off
+# Reset the machine without a shutdown, as a power cut does. It loses what it
+# had not written to the disk yet, and that must not include the new release.
+off=$(log_size "$node"); echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
 booted 2 "$off"
 blessed 2
 check_lease
