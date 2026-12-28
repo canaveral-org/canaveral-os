@@ -60,6 +60,10 @@ boot_console() {
     node_send "$node" "$(printf '\003')"
     sleep 3
   done
+  # The lab has no time server, so an update would wait two minutes after each
+  # start. The trial of the clock does wait.
+  [ "${waits_for_time:-no}" = yes ] || run "systemctl stop --no-block systemd-time-wait-sync.service" >/dev/null ||
+    die "cannot end the wait for the right time"
 }
 # Check what the installed daemon can read without contacting a registry.
 # User networking supplies QEMU's DNS proxy. The pair has no DNS server.

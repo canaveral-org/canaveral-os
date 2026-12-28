@@ -7,6 +7,8 @@ set -eu
 . "$(dirname "$0")/lib.sh"
 node=${1:-install-1}
 . "$(dirname "$0")/steps.sh"
+# shellcheck disable=SC2034 # for steps.sh
+waits_for_time=yes
 dir=$(node_dir "$node")
 
 cleanup() {
