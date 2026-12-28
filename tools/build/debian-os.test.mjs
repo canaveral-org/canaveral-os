@@ -1081,12 +1081,13 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.equal(args[args.indexOf('-accel') + 1], guest === cpu ? 'kvm' : 'tcg,thread=multi');
       assert.equal(args[args.indexOf('-cpu') + 1], guest === cpu ? 'host' : 'max');
       assert.equal(args[args.indexOf('-machine') + 1], guest === 'x86_64' ? 'q35' : 'virt');
-      assert.ok(args.includes('if=virtio,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
+      assert.ok(args.includes('if=none,id=system,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
-      assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev', '-device'].includes(a)), ['-netdev', '-device']);
+      assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
+      assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
+        ['virtio-scsi-pci', 'scsi-hd,drive=system', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
-      assert.equal(args[args.indexOf('-device') + 1], 'virtio-net-pci,netdev=lan,mac=' + mac);
       assert.equal(start(node).stdout, result.stdout);
     }
     const other = start('trial');
@@ -1271,6 +1272,34 @@ test('default Ethernet DHCPv4 identity survives a transient machine ID', () => {
   const sections = network.split(/^(?=\[)/m);
   assert.match(sections.find(s => s.startsWith('[Network]')) ?? '', /^DHCP=yes$/m);
   assert.match(sections.find(s => s.startsWith('[DHCPv4]')) ?? '', /^ClientIdentifier=mac$/m);
+});
+
+test('a missing driver pack stops only a release that is still on trial', t => {
+  const { dir, write } = fixture(t);
+  write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
+    .replaceAll('/var/lib/extensions', './extensions')
+    .replaceAll('/usr/lib/extension-release.d', './active')
+    .replaceAll('/usr/lib/systemd/systemd-bless-boot', './bless-boot')
+    .replaceAll('>/dev/console', '>&1'));
+  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac\n', 0o755);
+  write('bless-boot', '#!/bin/sh\necho "$TRIAL"\n', 0o755);
+  const boot = trial => {
+    const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8',
+      env: { PATH: dir + ':' + process.env.PATH, TRIAL: trial } });
+    return [status, stdout];
+  };
+  const ok = 'canaveral-health: OK release 2\n';
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  // Other add-ons have their own versions.
+  write('extensions/canaveral-containerd_2.1.raw');
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
+  write('extensions/canaveral-network_1.raw');
+  assert.deepEqual(boot('indeterminate'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
+  assert.deepEqual(boot('good'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
+  write('extensions/canaveral-network_2.raw');
+  write('active/extension-release.canaveral-network_2');
+  assert.deepEqual(boot('indeterminate'), [0, ok]);
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {

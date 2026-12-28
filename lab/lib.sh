@@ -66,9 +66,12 @@ node_install() {
 }
 
 # Boot node NAME under QEMU with the serial console on a Unix socket
-# (commands) and a log file (output).
+# (commands) and a log file (output). The system disk is a SCSI disk, which
+# Linux names and numbers like the SATA, SAS and USB disks of real machines.
 node_start() {
-  node_boot "$1" -nic user,model=virtio-net-pci
+  _n=$1
+  shift
+  node_boot "$_n" -nic user,model=virtio-net-pci "$@"
 }
 
 # One private Ethernet segment between two disk guests. Neither endpoint
@@ -89,7 +92,8 @@ node_boot() {
   "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 \
     -drive "if=pflash,format=raw,readonly=on,file=$lab_code" \
     -drive if=pflash,format=raw,file="$_d/vars.fd" \
-    -drive "if=virtio,format=raw,file=$_d/disk.raw" "$@" \
+    -device virtio-scsi-pci -device scsi-hd,drive=system \
+    -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
     -serial chardev:s0 -display none -monitor none \
     -daemonize -pidfile "$_d/qemu.pid"
@@ -134,6 +138,9 @@ publish() {
   valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
   mkdir -p "$work/mirror"
   cp "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral_$1.root-$lab_arch.raw" "$work/mirror/" || return 1
+  for _f in "$releases/$1"/canaveral-*_"$1".raw; do
+    [ ! -e "$_f" ] || cp "$_f" "$work/mirror/" || return 1
+  done
   (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
 }
 

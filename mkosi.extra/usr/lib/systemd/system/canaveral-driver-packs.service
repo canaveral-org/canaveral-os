@@ -1,0 +1,16 @@
+[Unit]
+Description=Load the drivers of the installed driver packs
+DefaultDependencies=no
+Conflicts=shutdown.target
+ConditionPathExistsGlob=/var/lib/extensions/canaveral-*_*.raw
+After=systemd-sysext.service systemd-udevd.service systemd-udev-trigger.service
+Before=sysinit.target network-pre.target shutdown.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/driver-packs
+
+[Install]
+WantedBy=sysinit.target

@@ -1,4 +1,7 @@
 enable canaveral-health.service
+enable canaveral-driver-packs.service
+enable canaveral-root-device.service
+enable systemd-sysext.service
 # In images that ship canaverald.
 enable canaveral-core.service
 enable systemd-resolved.service

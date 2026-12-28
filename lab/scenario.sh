@@ -20,16 +20,18 @@ rm -rf "$dir" "$work/mirror"; mkdir -p "$dir"
 node_install "$node"
 mirror_start
 
-# The lab has one Ethernet adapter. Check the actual DHCPv4 client ID on
-# each boot, even when the server would happily hand out another address.
+# Check the actual DHCPv4 client ID on each boot, even when the server would
+# happily hand out another address. The core image has a driver for one of the
+# two Ethernet adapters. The network pack adds the other.
+adapters=1
 check_lease() {
-  run '(set -- /sys/class/net/e*; [ "$#" = 1 ] && id=$(cat "$1/ifindex") && mac=$(tr -d : <"$1/address") && [ "${#mac}" = 12 ] && grep -iqx "CLIENTID=01$mac" "/run/systemd/netif/leases/$id")' >/dev/null ||
-    die "the DHCPv4 lease does not identify the lab Ethernet adapter"
+  run "(set -- /sys/class/net/e*; [ \$# = $adapters ] || exit 1; for nic do id=\$(cat \$nic/ifindex); mac=\$(tr -d : <\$nic/address); [ \${#mac} = 12 ] && grep -iqx CLIENTID=01\$mac /run/systemd/netif/leases/\$id || exit 1; done)" >/dev/null ||
+    die "expected $adapters Ethernet adapters, each with a DHCPv4 lease that identifies it"
   check_registry_inputs user
 }
 
 step "1. install and boot release 1"
-node_start "$node"; booted 1 0
+node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack; booted 1 0
 check_lease
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
 echo "$out"
@@ -40,7 +42,28 @@ expect "/var is the state partition" "$out" '^canaveral-var$'
 expect "automatic updates are off" "$out" "^timers: disabled$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 
-step "2. update to release 2"
+step "2. install the network driver pack"
+publish 1
+run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:8080/canaveral-network_1.raw /var/lib/extensions/canaveral-network_1.raw" ||
+  die "cannot download the driver pack"
+# An update that systemd starts looks for new packs first. This one gets no
+# further than that, because the lab does not sign its releases.
+run "[ ! -e /run/sysupdate.d ] && systemctl start systemd-sysupdate.service; while systemctl -q is-active systemd-sysupdate.service; do sleep 1; done; ls /run/sysupdate.d/driver-network.feature.d/installed.conf" >/dev/null ||
+  die "an update does not look for new packs"
+run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && systemctl restart systemd-networkd-wait-online.service" ||
+  die "cannot install the driver pack"
+adapters=2
+check_lease
+check_pack() {
+  out=$(run "ls /usr/lib/extension-release.d /var/lib/extensions; ls -l /sys/class/net/e*/device/driver")
+  echo "$out"
+  expect "the pack of release $1 is active" "$out" "extension-release.canaveral-network_$1\$"
+  [ "$(printf '%s\n' "$out" | grep -c extension-release.canaveral-network)" = 1 ] || die "more than one pack is active"
+  expect "its driver runs the second adapter" "$out" '/8139'
+}
+check_pack 1
+
+step "3. update to release 2"
 # With a version 9 root slot image too, only the UKI's name keeps version 9 out.
 decoy canaveral-ram_9.efi "canaveral_9.root-$lab_arch.raw"
 publish 2
@@ -51,6 +74,7 @@ reboot_node; off=$reboot_off
 booted 2 "$off"
 blessed 2
 check_lease
+check_pack 2
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
 echo "$out"
 expect "release 2 runs" "$out" 'IMAGE_VERSION="2"'
@@ -58,7 +82,7 @@ expect "root is slot canaveral_2" "$out" '^canaveral_2$'
 expect "release 2 blessed" "$out" 'canaveral_2\.efi'
 expect "/var kept across the update" "$out" '^node-state-survives$'
 
-step "3. update to release 3, which fails its probe"
+step "4. update to release 3, which fails its probe"
 publish 3
 update
 out=$(run "ls /efi/EFI/Linux")
@@ -68,6 +92,7 @@ node_wait "$node" "canaveral-health: FAIL" "$off" 900 || die "release 3 never ra
 echo "release 3 failed its probe; waiting for its tries to run out"
 booted 2 "$off"
 check_lease
+check_pack 2
 log=$(node_log "$node" "$off")
 boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=canaveral_3 " || true)
 fails=$(printf '%s\n' "$log" | grep -a -c "canaveral-health: FAIL" || true)
@@ -80,7 +105,7 @@ expect "fell back to release 2" "$out" 'IMAGE_VERSION="2"'
 expect "release 3 marked bad" "$out" 'canaveral_3+0-3\.efi'
 expect "/var kept across the rollback" "$out" '^node-state-survives$'
 
-step "4. start release 3 again, now with a damaged system partition"
+step "5. start release 3 again, now with a damaged system partition"
 run "mv /efi/EFI/Linux/canaveral_3+0-3.efi /efi/EFI/Linux/canaveral_3+3-0.efi && dd if=/dev/zero of=/dev/disk/by-partlabel/canaveral_3 bs=1M count=1 conv=fsync && sync" >/dev/null ||
   die "cannot damage release 3"
 reboot_node; off=$reboot_off
@@ -90,5 +115,16 @@ boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=c
 [ "$boots" -eq 3 ] || die "expected 3 boots of the damaged release, saw $boots"
 printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
 echo "ok: fell back to release 2 from early boot"
+
+step "6. restart with a damaged driver pack"
+run "touch /var/lib/extensions/canaveral-wifi_9.raw && sync" >/dev/null || die "cannot write a pack"
+reboot_node; off=$reboot_off
+booted 2 "$off"
+log=$(node_log "$node" "$off")
+printf '%s\n' "$log" | grep -a -q "canaveral-health: warning: driver pack wifi is not active" || die "nothing reported the damaged pack"
+[ "$(printf '%s\n' "$log" | grep -a -c "Kernel command line: ")" = 1 ] || die "the working release restarted"
+run "systemctl --no-pager -l status systemd-sysext" >/dev/null || true
+printf '%s\n' "$run_out" | grep -a -q "canaveral-wifi_9" || die "systemd-sysext does not name the damaged pack"
+echo "ok: a release that already worked stays up"
 
 step "PASS"

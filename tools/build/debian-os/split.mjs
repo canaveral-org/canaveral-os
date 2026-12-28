@@ -75,7 +75,7 @@ for (const [name, modules] of plan.packs) {
   const image = `canaveral-${name}_${version}`;
   const releaseFile = join(pack, 'usr/lib/extension-release.d', `extension-release.${image}`);
   mkdirSync(dirname(releaseFile), { recursive: true });
-  writeFileSync(releaseFile, `ID=debian\nSYSEXT_LEVEL=${version}\n`);
+  writeFileSync(releaseFile, `ID=debian\nSYSEXT_LEVEL=${version}\nARCHITECTURE=${process.env.ARCHITECTURE}\n`);
   run('mkfs.erofs', '--quiet', '-zzstd,level=15', '-C65536', '-T0', '-U', 'clear', '--all-root',
     join(output, `${image}.raw`), pack);
   report.packs[name] = { modules: modules.size, firmware: files.length, missingFirmware: firmware.missing };

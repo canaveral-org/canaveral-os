@@ -1,0 +1,17 @@
+# Only on a machine that has this pack. It arrives before the boot file, so a
+# release never starts without its drivers.
+[Transfer]
+Features=driver-network
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=http://10.0.2.2:8080/
+MatchPattern=canaveral-network_@v.raw
+
+[Target]
+Type=regular-file
+Path=/var/lib/extensions
+MatchPattern=canaveral-network_@v.raw
+Mode=0444
+InstancesMax=2
