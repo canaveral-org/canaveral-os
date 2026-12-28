@@ -8,7 +8,7 @@ StandardInput=socket
 StandardOutput=null
 StandardError=journal
 RuntimeMaxSec=10s
-# canaverald asks for the status every few seconds.
+# canaverald asks for the status several times a minute.
 LogLevelMax=notice
 # The service manager takes orders from root only. Nothing here needs more.
 CapabilityBoundingSet=

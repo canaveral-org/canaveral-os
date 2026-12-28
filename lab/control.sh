@@ -21,9 +21,9 @@ mkfs.erofs --quiet -zlz4 "$dir/tools.raw" "$dir/tools"
 step "1. start the machine and sign in as its operator"
 node_start "$node" -drive "if=none,id=tools,format=raw,readonly=on,file=$dir/tools.raw" -device virtio-blk-pci,drive=tools,bootindex=9
 booted 1 0
-sign_in='mkdir -p /run/tools /run/operator && export HOME=/run/operator && { [ -x /run/tools/canaveral ] || mount -t erofs -o ro /dev/vda /run/tools; }'
+sign_in='umask 077 && mkdir -p /run/tools /run/operator && export HOME=/run/operator && { [ -x /run/tools/canaveral ] || mount -t erofs -o ro /dev/vda /run/tools; }'
 run "$sign_in" || die "cannot mount the operator's programs"
-run "chmod 700 /run/operator && echo a-password-for-this-lab-only > /run/operator/password && systemd-run --quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald setup-credential --system > /run/operator/credential && chmod 600 /run/operator/* && /run/tools/canaveral setup --credential-file /run/operator/credential --password-file /run/operator/password --display-name Operator --recovery-key-file /run/operator/recovery > /run/operator/setup 2>&1" ||
+run "umask 077 && echo a-password-for-this-lab-only > /run/operator/password && systemd-run --quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald setup-credential --system > /run/operator/credential && /run/tools/canaveral setup --credential-file /run/operator/credential --password-file /run/operator/password --display-name Operator --recovery-key-file /run/operator/recovery > /run/operator/setup 2>&1" ||
   die "cannot sign in"
 # The sign-in outlives the restart, and is of no use outside this lab.
 run "cp -R /run/operator /var/lib/operator" >/dev/null || die "cannot keep the sign-in"
@@ -47,9 +47,9 @@ refuse() { # refuse "description" "outcome" ARGS...
 }
 
 step "2. see the version and health"
-system "the machine reports itself" '"state":"current"'
+system "the machine reports itself as healthy" '"health":{"state":"healthy"}'
 expect "its version is known" "$out" '"version":"1"'
-expect "its health is known" "$out" '"health":{"state":"healthy"}'
+expect "the report is current" "$out" '"state":"current"'
 first=$(boot_id)
 [ "$first" = "$(run "cat /proc/sys/kernel/random/boot_id" | tr -d '\r')" ] || die "the report names another start than $first"
 
