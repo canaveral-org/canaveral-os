@@ -77,9 +77,9 @@ step "4. choose what it installs and when"
 # Which server it asks is not a choice of the API.
 run "echo source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null || die "cannot choose the lab's server"
 accept "installing at night" node update-settings "$id" --track dev --install night --hours 22-04
-system "the machine installs at night" '"install":"night","nightHours":{"from":22,"to":4}'
+system "the machine installs at night" '"install":"night",.*"nightHours":{"from":22,"to":4}'
 accept "waiting for approval" node update-settings "$id" --track dev --install approval
-system "the machine waits for approval" '"track":"dev","install":"approval"'
+system "the machine waits for approval" '"install":"approval",.*"track":"dev"'
 out=$(run "cat /var/lib/canaveral-os/update.conf")
 expect "the server stays" "$out" "source=http://10.0.2.2:$mirror_port"
 publish 2
