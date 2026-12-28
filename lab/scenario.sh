@@ -35,8 +35,11 @@ step "1. install and boot release 1"
 # machine. It has the same partition names but ids of its own.
 cp --sparse=always "$dir/disk.raw" "$dir/other.raw"
 for part in 1 2 3 4; do sfdisk -q --part-uuid "$dir/other.raw" "$part" "$(cat /proc/sys/kernel/random/uuid)"; done
+# QEMU's monitor presses the power button at the end. Only the owner may use it.
+mkdir -m 700 "$dir/monitor"
 node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
-  -drive "if=none,id=other,format=raw,file=$dir/other.raw" -device virtio-blk-pci,drive=other,bootindex=1
+  -drive "if=none,id=other,format=raw,file=$dir/other.raw" -device virtio-blk-pci,drive=other,bootindex=1 \
+  -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 booted 1 0
 check_disk() {
   out=$(run "ls /efi >/dev/null; findmnt -rn -o SOURCE -t erofs,ext4,vfat /; findmnt -rn -o SOURCE /var; findmnt -rn -o SOURCE -t vfat /efi; ls -d /sys/class/block/vda4")
@@ -139,5 +142,19 @@ printf '%s\n' "$log" | grep -a -q "canaveral-health: warning: driver pack wifi i
 run "systemctl --no-pager -l status systemd-sysext" >/dev/null || true
 printf '%s\n' "$run_out" | grep -a -q "canaveral-wifi_9" || die "systemd-sysext does not name the damaged pack"
 echo "ok: a release that already worked stays up"
+
+step "7. press the power button"
+# The journal writes to the console itself. A reader of it would be stopped first.
+run "mkdir -p /run/systemd/journald.conf.d && printf '[Journal]\nForwardToConsole=yes\n' > /run/systemd/journald.conf.d/console.conf && systemctl restart systemd-journald.service" ||
+  die "cannot show the log on the console"
+off=$(log_size "$node")
+echo system_powerdown | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+node_wait "$node" "Power key pressed" "$off" 60 || die "the system does not notice the power button"
+for _ in $(seq 180); do
+  [ -f "$dir/qemu.pid" ] || break
+  sleep 1
+done
+[ ! -f "$dir/qemu.pid" ] || die "the power button does not turn the machine off"
+echo "ok: the power button turns the machine off"
 
 step "PASS"
