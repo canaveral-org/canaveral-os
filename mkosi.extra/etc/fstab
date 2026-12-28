@@ -1,4 +1,4 @@
-/dev/canaveral/canaveral-var /var ext4 defaults,nosuid,nodev 0 2
+/dev/canaveral/canaveral-var /var ext4 defaults,nosuid,nodev,x-systemd.growfs 0 2
 # Without dirsync, a file that was just renamed has size 0 on the disk for some
 # seconds. A power cut then loses the release that an update installed.
 /dev/canaveral/esp /efi vfat umask=0077,noauto,dirsync,x-systemd.automount 0 2

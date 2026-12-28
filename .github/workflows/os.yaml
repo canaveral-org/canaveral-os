@@ -76,9 +76,11 @@ jobs:
           sh lab/build.sh 3 --broken
       - name: Install, update, fail an update and roll back
         run: sh lab/scenario.sh
-      - name: Show the console of the machine
+      - name: Start on a larger disk with a wrong clock
+        run: sh lab/install-scenario.sh
+      - name: Show the consoles of the machines
         if: failure()
-        run: tail -c 20000 /work/nodes/node-1/serial.log || true
+        run: tail -c 20000 /work/nodes/*/serial.log || true
 
   # The required check. It fails when an image was needed and did not pass.
   os-ci:
