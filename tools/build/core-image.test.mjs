@@ -197,7 +197,8 @@ test('finds every way to log in', t => {
   link('/usr/bin/bash', 'dash');
   assert.match(logins(entries(), filesIn(root), settings).join(), /\/usr\/bin\/bash/);
   rmSync(join(root, '/usr/bin/bash'));
-  for (const input of ['StandardInput=tty', 'StandardInput = tty-force', '  StandardInput=\\\n  tty', 'ExecStartPre=sh -c "exec sh </dev/console"', 'StandardInput=socket', 'StandardInput=file:/dev/tty1', 'StandardInput=file:/run/../dev/tty1', 'TTYPath=/dev/tty2']) {
+  for (const input of ['StandardInput=tty', 'StandardInput = tty-force', '  StandardInput=\\\n  tty', '# what it reads \\\nStandardInput=tty', 'StandardInput=\\\n; not this\n  tty',
+    'ExecStartPre=sh -c "exec sh </dev/console"', 'ExecStart=sh -c "exec sh <>/dev/ttyS0"', `ExecStart=sh -c "exec sh < '/dev/tty1'"`, 'StandardInput=socket', 'StandardInput=file:/dev/tty1', 'StandardInput=file:/run/../dev/tty1', 'TTYPath=/dev/tty2']) {
     write(`${units}/new.service`, `[Service]\nExecStart=/bin/sh\n${input}\n`);
     assert.deepEqual(logins(entries(), filesIn(root), settings), [`Reads from a keyboard: ${units}/new.service`]);
   }

@@ -27,15 +27,15 @@ const shared = /^(?:service|.*-\.service)$/;
 const unitFile = /^\/(?:usr\/(?:local\/)?lib|etc|run)\/systemd\/system(?:\.(?:control|attached))?\/(?:[^/]+\.(?:wants|requires|upholds)\/)?([^/]+?)(?:\.d\/[^/]+)?$/;
 const managerFile = /^\/(?:usr\/(?:local\/)?lib|etc|run)\/systemd\/system\.conf(?:\.d\/[^/]+)?$/;
 
-// A line that ends in a backslash goes on in the next one, and there may be
-// spaces around the first =.
-const settings = text => text.replace(/\\\n/g, ' ').split('\n').map(line => /^\s*([^\s=#;]+)\s*=\s*(.*?)\s*$/.exec(line))
+// A line that ends in a backslash goes on in the next one, but systemd drops
+// comments before that. There may be spaces around the first =.
+const settings = text => text.replace(/^\s*[#;].*\n?/gm, '').replace(/\\\n/g, ' ').split('\n').map(line => /^\s*([^\s=#;]+)\s*=\s*(.*?)\s*$/.exec(line))
   .filter(Boolean).map(([, name, value]) => ({ name, value }));
 const starts = ({ name }) => /^Exec(?:Start|Stop|Reload|Condition)/.test(name);
 // A file is no keyboard, unless it is a device.
 const keyboard = ({ name, value }) => (name === 'TTYPath' && value) ||
   (name === 'StandardInput' && !/^(?:|null|data|file:(?!\/dev\/|.*\/\.\.\/).*)$/.test(value)) ||
-  (name.startsWith('Exec') && /<\s*\/dev\/(?!null\b)/.test(value));
+  (name.startsWith('Exec') && /<[>&]?\s*["']?\/dev\/(?!null\b)/.test(value));
 
 const no = '=(?:no|n|0|false|f|off)$';
 // systemd reads - as _ in the names of these.
