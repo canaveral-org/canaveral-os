@@ -1,0 +1,48 @@
+[Unit]
+Description=One request of canaverald to the system
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/canaveral-core/canaverald --machine-control
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=10s
+# canaverald asks for the status several times a minute, so what systemd says
+# about that stays out of the log. Why a request failed does not.
+LogLevelMax=notice
+SyslogLevel=notice
+# The service manager takes orders from root only. Nothing here needs more.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/run/canaveral-os
+# The choices for updates. This can come before the first look for an update.
+StateDirectory=canaveral-os
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# No network, only the local sockets of other services. A network namespace of
+# its own would add nothing, and networkctl refuses to work in one.
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# These calls can open sockets that the limit above does not see.
+SystemCallFilter=~@aio
+LimitCORE=0
+MemoryMax=64M
+TasksMax=16

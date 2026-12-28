@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart the machine in a moment
+# Whoever asked still gets the answer.
+
+[Timer]
+OnActiveSec=3s
+AccuracySec=100ms
+# If the restart fails, the next request starts this again.
+RemainAfterElapse=no

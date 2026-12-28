@@ -4,6 +4,12 @@
 # Workload, KVM and GPU probes are still to come.
 set -u
 say() { echo "canaveral-health: $*" >&2; echo "canaveral-health: $*" >/dev/console; }
+# What canaverald shows of this check. An operator may see no console.
+report() {
+  mkdir -p /run/canaveral-os
+  printf '{"state":"%s","message":"%s"}\n' "$1" "$(echo "$2" | sed 's/["\\]//g')" > /run/canaveral-os/health.new
+  mv /run/canaveral-os/health.new /run/canaveral-os/health.json
+}
 # Until a new release passes this check, the name of its boot file also holds
 # its tries. systemd-bless-boot cannot tell when the EFI variables are missing.
 on_trial() { [ ! -e "/efi/EFI/Linux/canaveral_${IMAGE_VERSION:-}.efi" ]; }
@@ -12,6 +18,7 @@ on_trial() { [ ! -e "/efi/EFI/Linux/canaveral_${IMAGE_VERSION:-}.efi" ]; }
 # back to and would only keep restarting, so it stays up.
 fail() {
   say "FAIL: $*"
+  report failed "$*"
   if on_trial; then exit 1; fi
   say "this release is not on trial, so the machine stays up"
   exit 0
@@ -34,12 +41,14 @@ cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the sy
 # A machine keeps the driver packs it was installed with. A new release that
 # cannot use them may lack its network, so it falls back. A release that already
 # worked has nothing to fall back to and stays up.
+warning=
 for name in network storage wifi; do
   for pack in /var/lib/canaveral-os/driver-packs/canaveral-"$name"_*.raw; do
     [ -e "$pack" ] || continue
     [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
     if on_trial; then fail "driver pack $name is not active"; fi
-    say "warning: driver pack $name is not active, see systemctl status systemd-sysext"
+    warning="driver pack $name is not active"
+    say "warning: $warning, see systemctl status systemd-sysext"
     break
   done
 done
@@ -76,4 +85,5 @@ if [ "${CANAVERAL_HEALTH_CORE:-0}" = 1 ]; then
   detail=' with canaverald'
 fi
 
+report healthy "$warning"
 say "OK release $IMAGE_VERSION$detail"

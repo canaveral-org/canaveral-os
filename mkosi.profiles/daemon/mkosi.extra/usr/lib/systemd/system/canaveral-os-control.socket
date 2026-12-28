@@ -1,0 +1,17 @@
+[Unit]
+Description=Requests that canaverald passes to the system
+# canaverald has no rights to change the machine. It can ask for the few
+# things that canaverald --machine-control knows, and for nothing else.
+ConditionPathExists=/usr/lib/canaveral-core/canaverald
+
+[Socket]
+ListenStream=/run/canaveral-os/control.sock
+SocketUser=root
+SocketGroup=canaveral-core
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

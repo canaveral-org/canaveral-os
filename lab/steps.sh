@@ -46,7 +46,7 @@ boot_probe() {
 # Whether QEMU still runs, and where its processors are, for a machine that says nothing.
 machine_state() {
   _d=$(node_dir "$node")
-  free -m
+  grep -e MemTotal -e MemAvailable /proc/meminfo
   kill -0 "$(cat "$_d/qemu.pid")" || return 0
   [ ! -S "$_d/monitor/sock" ] ||
     printf 'info status\ninfo cpus\ninfo registers\n' | socat -t 2 - "UNIX-CONNECT:$_d/monitor/sock" | grep -a 'status\|CPU\|IP='
