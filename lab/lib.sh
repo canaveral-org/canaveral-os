@@ -95,11 +95,9 @@ node_boot() {
     -device virtio-scsi-pci -device scsi-hd,drive=system \
     -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
-    -serial chardev:s0 -display none -monitor "unix:$_d/monitor.sock,server=on,wait=off" \
+    -serial chardev:s0 -display none -monitor none \
     -daemonize -pidfile "$_d/qemu.pid"
 }
-
-node_power_button() { _d=$(node_dir "$1") || return 1; echo system_powerdown | socat -t 2 - "UNIX-CONNECT:$_d/monitor.sock" >/dev/null; }
 
 node_stop() {
   _d=$(node_dir "$1") || return 0
