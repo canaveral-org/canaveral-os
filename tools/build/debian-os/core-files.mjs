@@ -52,6 +52,11 @@ const rules = [
   [/^\/usr\/lib\/modules\/[^/]+\/kernel\/.+\.ko(?:\.xz)?$/, 'start', 'Core drivers'],
   [/^\/usr\/lib\/firmware\//, 'start', 'Firmware of the core drivers'],
 
+  // The checked system partition.
+  [service('systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'), 'start', 'Check the system partition while it is read'],
+  [program('dmsetup'), 'start', 'Tells the device mapper that a checked partition is ready'],
+  [/^\/usr\/lib\/udev\/rules\.d\/(?:55-dm|60-persistent-storage-dm|95-dm-notify)\.rules$/, 'start', 'Names of checked partitions'],
+
   // Network.
   [service('systemd-networkd', 'systemd-networkd-wait-online', 'systemd-network-generator'), 'network', 'Network setup'],
   [program('networkctl'), 'network', 'Network setup'],
@@ -59,7 +64,7 @@ const rules = [
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
-  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, and decides whether a new release works and which driver packs load'],
+  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, installs updates, and decides whether a new release works and which driver packs load'],
   [service('systemd-resolved'), 'run', 'DNS servers of the network'],
   [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
   [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
@@ -68,10 +73,11 @@ const rules = [
 
   // Updates and add-ons.
   [service('systemd-sysupdate', 'systemd-pull'), 'update', 'Download and install a release'],
-  [/^\/usr\/lib\/sysupdate\.d\//, 'update', 'Where releases come from and go to'],
+  [program('gpg'), 'update', 'Checks who signed an update list'],
+  [/^\/usr\/lib\/systemd\/import-pubring\.gpg$/, 'update', 'Place where the updater shows the keys of the track'],
   [/^\/usr\/lib\/systemd\/(?:systemd-bless-boot|system-generators\/systemd-bless-boot-generator)$/, 'update', 'Mark a release as working after its health check'],
   [program('bootctl'), 'update', 'Keep the boot loader current'],
-  [/^\/usr\/lib\/systemd\/boot\/efi\/systemd-boot[a-z0-9]+\.efi$/, 'update', 'Keep the boot loader current'],
+  [/^\/usr\/lib\/systemd\/boot\/efi\/systemd-boot[a-z0-9]+\.efi\.signed$/, 'update', 'Keep the boot loader current'],
   [program('systemd-sysext'), 'install-runtimes', 'Activate runtime and driver add-ons'],
 
   // The health check is a shell script, and the lab types commands on the
@@ -179,13 +185,14 @@ const early = [
   /^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/(?:ld\.so\.conf\.d\/|(?:passwd|group|nsswitch\.conf)$)/,
   /\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/,
   service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-udevd', 'systemd-modules-load',
-    'systemd-sysroot-fstab-check', 'systemd-fsck', 'system-generators/systemd-fstab-generator'),
-  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck'),
-  /^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|persistent-storage)|61-canaveral-disk|80-drivers|99-systemd)\.rules|ata_id|scsi_id)$/,
+    'systemd-sysroot-fstab-check', 'systemd-fsck', 'system-generators/systemd-fstab-generator',
+    'systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'),
+  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck', 'dmsetup'),
+  /^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|55-dm|60-(?:block|persistent-storage(?:-dm)?)|61-canaveral-disk|80-drivers|95-dm-notify|99-systemd)\.rules|ata_id|scsi_id)$/,
   /^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//,
   /^\/usr\/lib\/tmpfiles\.d\/static-nodes-permissions\.conf$/,
 ].map(pattern => [pattern, 'start', 'Find and mount the system partition']);
-const earlyServices = /^\/usr\/lib\/systemd\/system\/(?:[^/]+\.wants\/)?(?:initrd(?:-[a-z-]+)?\.(?:target|service)|initrd-udevadm-cleanup-db\.service|(?:basic|sysinit|sockets|timers|paths|slices|local-fs|local-fs-pre|swap|umount|shutdown|final|reboot|poweroff|halt|emergency)\.target|systemd-(?:udevd|udev-trigger|journald|tmpfiles-setup-dev|tmpfiles-setup-dev-early|modules-load|fsck@|fsck-root|reboot|poweroff|halt)\.service|systemd-(?:udevd-control|udevd-kernel|journald|journald-dev-log)\.socket|kmod-static-nodes\.service)$/;
+const earlyServices = /^\/usr\/lib\/systemd\/system\/(?:[^/]+\.wants\/)?(?:initrd(?:-[a-z-]+)?\.(?:target|service)|initrd-udevadm-cleanup-db\.service|(?:basic|sysinit|sockets|timers|paths|slices|local-fs|local-fs-pre|swap|umount|shutdown|final|reboot|poweroff|halt|emergency)\.target|systemd-(?:udevd|udev-trigger|journald|tmpfiles-setup-dev|tmpfiles-setup-dev-early|modules-load|fsck@|fsck-root|reboot|poweroff|halt)\.service|systemd-(?:udevd-control|udevd-kernel|journald|journald-dev-log)\.socket|kmod-static-nodes\.service|(?:veritysetup(?:-pre)?|blockdev@)\.target|system-systemd\\x2dveritysetup\.slice)$/;
 
 export const earlyFiles = (root, entries) =>
   select(root, entries, [...early, [earlyServices, 'start', 'Services of early boot']], () => true);
@@ -194,7 +201,8 @@ export const earlyFiles = (root, entries) =>
 // core image, firmware included, apart from the few that split.mjs writes.
 export function unexpectedEarlyPaths(root, entries, release, modules, paths) {
   const allowed = new Set([...earlyFiles(root, entries).keys(), ...[...modules].map(module => `/usr/lib/modules/${release}/${module}`),
-    '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service']);
+    '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service', '/usr/lib/modules-load.d/root.conf',
+    '/usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf']);
   const firmware = new Set(entries.map(({ path }) => path).filter(path => path.startsWith('/usr/lib/firmware')));
   const parents = new Set([...allowed].flatMap(path => path.split('/').map((_, index, parts) => parts.slice(0, index).join('/'))));
   return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !firmware.has(path) && !earlyServices.test(path) &&

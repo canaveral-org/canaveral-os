@@ -20,9 +20,14 @@ fail() {
 . /usr/lib/os-release
 [ -n "${IMAGE_VERSION:-}" ] || fail "no IMAGE_VERSION"
 findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
-[ "$(findmnt -n -o PARTLABEL /)" = "canaveral_$IMAGE_VERSION" ] || fail "root is not slot canaveral_$IMAGE_VERSION"
+# / lies on a device that checks the slot. The kernel lists the partitions below it.
+root=/sys/dev/block/$(findmnt -rn -o MAJ:MIN /)
+grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
 [ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
 [ -e /usr/lib/canaveral-os/break-health ] && fail "release $IMAGE_VERSION was built to fail its probe"
+# The kernel refuses a changed part of the slot, but only when something reads
+# it. Read all of it, before this release replaces the one that worked.
+cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the system partition is damaged or was changed"
 
 # A machine keeps the driver packs it was installed with. A new release that
 # cannot use them may lack its network, so it falls back. A release that already

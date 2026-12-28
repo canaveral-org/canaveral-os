@@ -9,7 +9,6 @@ set -eu
 node=${1:-node-1}
 . "$(dirname "$0")/steps.sh"
 dir=$(node_dir "$node")
-[ "$mirror_port" = 8080 ] || { echo "the image's sysupdate transfers expect the mirror on port 8080" >&2; exit 2; }
 echo "releases: $releases"
 
 cleanup() { node_stop "$node"; mirror_stop; }
@@ -35,7 +34,7 @@ step "1. install and boot release 1"
 # A second disk holds the same release, like a USB stick that stays in the
 # machine. It has the same partition names but ids of its own.
 cp --sparse=always "$dir/disk.raw" "$dir/other.raw"
-for part in 1 2 3 4; do sfdisk -q --part-uuid "$dir/other.raw" "$part" "$(cat /proc/sys/kernel/random/uuid)"; done
+for part in 1 2 3 4 5 6; do sfdisk -q --part-uuid "$dir/other.raw" "$part" "$(cat /proc/sys/kernel/random/uuid)"; done
 # QEMU's monitor resets the machine and presses its power button. Only the owner may use it.
 mkdir -m 700 "$dir/monitor"
 node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
@@ -43,31 +42,35 @@ node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=p
   -monitor "unix:$dir/monitor/sock,server=on,wait=off"
 booted 1 0
 check_disk() {
-  out=$(run "ls /efi >/dev/null; findmnt -rn -o SOURCE -t erofs,ext4,vfat /; findmnt -rn -o SOURCE /var; findmnt -rn -o SOURCE -t vfat /efi; ls -d /sys/class/block/vda4")
-  [ "$(printf '%s\n' "$out" | grep -c '^/dev/sda[1-4]$')" = 3 ] || die "the system also uses the other disk: $out"
-  expect "the system uses only the disk it started from" "$out" '^/sys/class/block/vda4$'
+  out=$(partitions; run "ls -d /sys/class/block/vda6")
+  [ "$(printf '%s\n' "$out" | grep -c '/sda/sda[1-6]$')" = 4 ] || die "the system also uses the other disk: $out"
+  expect "the system uses only the disk it started from" "$out" '^/sys/class/block/vda6$'
 }
 check_disk
 check_lease
-out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
+out=$(slot; run "bootctl status | grep 'Secure Boot:'; grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
 echo "$out"
 expect "release 1 runs" "$out" 'IMAGE_VERSION="1"'
-expect "root is slot canaveral_1" "$out" '^canaveral_1$'
+expect "Secure Boot is on" "$out" 'Secure Boot: enabled (user)'
+expect "root is slot canaveral_1" "$out" '^PARTNAME=canaveral_1$'
+expect "its checksums are used" "$out" '^PARTNAME=canaveral-verity_1$'
 expect "root is read-only" "$out" '^ro$'
 expect "/var is the state partition" "$out" '^canaveral-var$'
 expect "automatic updates are off" "$out" "^timers: disabled$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
+try_update || die "a machine without a track fails to update: $update_out"
+expect "a machine without a track installs nothing" "$update_out" "follows no track"
+follow dev
 
 step "2. install the network and storage driver packs"
 publish 1
 for name in network storage; do
-  run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:8080/canaveral-${name}_1.raw /var/lib/extensions/canaveral-${name}_1.raw" ||
+  pack=$(basename "$(track_folder dev)")/canaveral-dev_1.$name-$lab_arch.raw
+  run "/usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:$mirror_port/$pack /var/lib/extensions/canaveral-${name}_1.raw" ||
     die "cannot download the $name pack"
 done
-# An update that systemd starts looks for new packs first. This one gets no
-# further than that, because the lab does not sign its releases.
-run "[ ! -e /run/sysupdate.d ] && systemctl start systemd-sysupdate.service; while systemctl -q is-active systemd-sysupdate.service; do sleep 1; done; ls /run/sysupdate.d/driver-network.feature.d/installed.conf" >/dev/null ||
-  die "an update does not look for new packs"
+try_update || die "the machine cannot compare its release with the newest one: $update_out"
+expect "the newest release is not installed again" "$update_out" "release 1 is the newest"
 run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && systemctl restart systemd-networkd-wait-online.service" ||
   die "cannot install the driver pack"
 adapters=2
@@ -99,8 +102,8 @@ out=$(run "ls -1 /usr/lib/extension-release.d")
 expect "the other pack still loads" "$out" '^extension-release\.canaveral-storage_1$'
 
 step "4. update to release 2, first with a missing and a damaged pack"
-# With a version 9 root slot image too, only the UKI's name keeps version 9 out.
-decoy canaveral-ram_9.efi "canaveral_9.root-$lab_arch.raw"
+# Release 9 is there for another kind of machine only.
+decoy canaveral-dev_9.boot-other.efi "canaveral-dev_9.root-$lab_arch.raw"
 publish 2
 update
 out=$(run "ls /efi/EFI/Linux")
@@ -122,10 +125,10 @@ blessed 2
 check_disk
 check_lease
 check_pack 2
-out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
+out=$(slot; run "grep IMAGE_VERSION /usr/lib/os-release; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
 echo "$out"
 expect "release 2 runs" "$out" 'IMAGE_VERSION="2"'
-expect "root is slot canaveral_2" "$out" '^canaveral_2$'
+expect "root is slot canaveral_2" "$out" '^PARTNAME=canaveral_2$'
 expect "release 2 blessed" "$out" 'canaveral_2\.efi'
 expect "/var kept across the update" "$out" '^node-state-survives$'
 
@@ -136,19 +139,19 @@ out=$(run "ls /efi/EFI/Linux")
 expect "release 3 staged with 3 tries" "$out" 'canaveral_3+3-0\.efi'
 # Reset the machine without a shutdown, as a power cut does. It loses what it
 # had not written to the disk yet, and that must not include the new release.
-off=$(log_size "$node"); echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+off=$(log_size "$node"); monitor system_reset
 node_wait "$node" "canaveral-health: FAIL" "$off" 900 || die "release 3 never ran its probe"
 echo "release 3 failed its probe; waiting for its tries to run out"
 booted 2 "$off"
 check_lease
 check_pack 2
 log=$(node_log "$node" "$off")
-boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=/dev/canaveral/canaveral_3 " || true)
+boots=$(starts 3 "$off")
 fails=$(printf '%s\n' "$log" | grep -a -c "canaveral-health: FAIL" || true)
 echo "release 3: $boots boots, $fails failed probes"
 [ "$boots" -eq 3 ] || die "expected 3 boots of release 3, saw $boots"
 [ "$fails" -eq 3 ] || die "expected 3 failed probes, saw $fails"
-out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
+out=$(run "grep IMAGE_VERSION /usr/lib/os-release; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
 echo "$out"
 expect "fell back to release 2" "$out" 'IMAGE_VERSION="2"'
 expect "release 3 marked bad" "$out" 'canaveral_3+0-3\.efi'
@@ -159,10 +162,9 @@ run "mv /efi/EFI/Linux/canaveral_3+0-3.efi /efi/EFI/Linux/canaveral_3+3-0.efi &&
   die "cannot damage release 3"
 reboot_node; off=$reboot_off
 booted 2 "$off"
-log=$(node_log "$node" "$off")
-boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=/dev/canaveral/canaveral_3 " || true)
+boots=$(starts 3 "$off")
 [ "$boots" -eq 3 ] || die "expected 3 boots of the damaged release, saw $boots"
-printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
+node_log "$node" "$off" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
 echo "ok: fell back to release 2 from early boot"
 
 step "7. press the power button"
@@ -170,7 +172,7 @@ step "7. press the power button"
 run "mkdir -p /run/systemd/journald.conf.d && printf '[Journal]\nForwardToConsole=yes\n' > /run/systemd/journald.conf.d/console.conf && systemctl restart systemd-journald.service" ||
   die "cannot show the log on the console"
 off=$(log_size "$node")
-echo system_powerdown | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+monitor system_powerdown
 node_wait "$node" "Power key pressed" "$off" 60 || die "the system does not notice the power button"
 for _ in $(seq 180); do
   [ -f "$dir/qemu.pid" ] || break
@@ -180,6 +182,8 @@ done
 echo "ok: the power button turns the machine off"
 
 step "8. start with a USB stick that holds the same copy as the disk"
+# Secure Boot takes no options from someone at the machine, so it is off here.
+plain_firmware "$node"
 before=$(sha256sum < "$dir/disk.raw")
 cp --sparse=always "$releases/1/canaveral_1.raw" "$dir/stick.raw"
 rm -f "$dir"/serial.* "$dir/monitor/sock"
@@ -191,16 +195,16 @@ off=$(log_size "$node")
 # so hold the space bar like a keyboard does, which repeats the key.
 rm -f "$dir/release"
 while [ ! -e "$dir/release" ]; do printf ' '; sleep 0.03; done | socat -t 1 - "UNIX-CONNECT:$dir/serial.sock" >/dev/null &
-echo system_reset | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+monitor system_reset
 node_wait "$node" "Reboot Into Firmware" "$off" 120 || { touch "$dir/release"; die "the boot menu does not show"; }
 touch "$dir/release"; sleep 3
 for keys in e 'canaveral.disk=usb ' '\r'; do
   printf "$keys" | socat -t 3 - "UNIX-CONNECT:$dir/serial.sock" >/dev/null
 done
-node_wait "$node" "Kernel command line: *canaveral.disk=usb root=" "$off" 120 || die "the boot menu did not take the choice"
+node_wait "$node" "Kernel command line: *canaveral.disk=usb " "$off" 120 || die "the boot menu did not take the choice"
 booted 1 "$off"
-out=$(run "for m in / /var /efi; do ls \$m >/dev/null; d=\$(findmnt -rn -o SOURCE -t erofs,ext4,vfat \$m); (cd /sys/class/block/\${d##*/} && pwd -P); done") || die "cannot tell which disks the system uses: $out"
-[ "$(printf '%s\n' "$out" | grep -c '/usb[0-9]*/')" = 3 ] || die "the system also uses the other disk: $out"
+out=$(partitions) || die "cannot tell which disks the system uses: $out"
+[ "$(printf '%s\n' "$out" | grep -c '/usb[0-9]*/')" = 4 ] || die "the system also uses the other disk: $out"
 [ "$before" = "$(sha256sum < "$dir/disk.raw")" ] || die "the start from the stick changed the disk"
 echo "ok: the choice in the boot menu starts from the stick only"
 

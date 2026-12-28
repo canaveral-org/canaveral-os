@@ -5,24 +5,42 @@
 work=${CANAVERAL_OS_WORK:-$HOME/canaveral-os}
 mirror_port=${CANAVERAL_OS_MIRROR_PORT:-8080}
 releases=${CANAVERAL_OS_RELEASES:-$work/releases}
+# Made for this lab by tools/signing/make-keys.sh. Real keys never come here.
+keys=${CANAVERAL_OS_KEYS:-$work/keys}
+lab_sign=${CANAVERAL_OS_SRC:-$(dirname "$0")/..}/tools/signing/sign-list.sh
 
 # KVM runs a native guest. mkosi and repart use the systemd architecture
 # names, also expanded by sysupdate's %a on the installed guest.
+#
+# The firmware starts without keys. The boot loader gives it those from the
+# image and restarts, and from then on Secure Boot is on.
 lab_accel=kvm
 lab_cpu=host
 x86_guest() {
   lab_arch=x86-64
   lab_qemu=qemu-system-x86_64
-  lab_machine=q35
-  lab_code=/usr/share/OVMF/OVMF_CODE_4M.fd
+  # Only the firmware itself may change the settings that it stores.
+  lab_machine=q35,smm=on
+  lab_secure='-global driver=cfi.pflash01,property=secure,value=on -global ICH9-LPC.disable_s3=1'
+  lab_code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
   lab_vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+}
+# Firmware without Secure Boot, for node NAME that is off.
+plain_firmware() {
+  case $lab_arch in
+    arm64) lab_code=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd ;;
+    *) lab_code=/usr/share/OVMF/OVMF_CODE_4M.fd; lab_machine=q35 ;;
+  esac
+  lab_secure=
+  _d=$(node_dir "$1") && cp "$lab_vars" "$_d/vars.fd"
 }
 case $(uname -m) in
   aarch64|arm64)
     lab_arch=arm64
     lab_qemu=qemu-system-aarch64
     lab_machine=virt
-    lab_code=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
+    lab_secure=
+    lab_code=/usr/share/AAVMF/AAVMF_CODE.secboot.fd
     lab_vars=/usr/share/AAVMF/AAVMF_VARS.fd
     ;;
   x86_64) x86_guest ;;
@@ -48,6 +66,7 @@ x86_pair() {
     exit 2
   fi
   releases=$work/releases
+  keys=${CANAVERAL_OS_KEYS:-$work/keys}
   if [ "$lab_arch" = arm64 ]; then
     x86_guest
     lab_accel=tcg,thread=multi
@@ -89,7 +108,8 @@ node_start_peer() {
 node_boot() {
   _d=$(node_dir "$1") || return 1
   shift
-  "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 \
+  # shellcheck disable=SC2086 # several options
+  "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 $lab_secure \
     -drive "if=pflash,format=raw,readonly=on,file=$lab_code" \
     -drive if=pflash,format=raw,file="$_d/vars.fd" \
     -device virtio-scsi-pci -device scsi-hd,drive=system,bootindex=1 \
@@ -133,22 +153,42 @@ node_wait() {
   echo "timeout waiting for: $2" >&2; return 1
 }
 
-# Publish release VERSION (UKI and root partition) to the static mirror.
-publish() {
-  valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
-  mkdir -p "$work/mirror"
-  cp "$releases/$1/canaveral_$1.efi" "$releases/$1/canaveral_$1.root-$lab_arch.raw" "$work/mirror/" || return 1
-  for _f in "$releases/$1"/canaveral-*_"$1".raw; do
-    [ ! -e "$_f" ] || cp "$_f" "$work/mirror/" || return 1
-  done
-  (cd "$work/mirror" && sha256sum canaveral* > SHA256SUMS)
+# The folder of TRACK on the server, for machines that know $keys.
+track_folder() { echo "$work/mirror/$(cat "$keys/image/usr/lib/canaveral-os/tracks/$1/folder")"; }
+
+# Sign the update list of TRACK, with the key in FILE instead of its own, and
+# valid until DATE instead of a month.
+sign() {
+  case $1 in stable) _key=stable ;; *) _key=dev ;; esac
+  _until=$(node -p 'new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10)') || return 1
+  sh "$lab_sign" "$(track_folder "$1")" "${2:-$keys/list-$_key.key}" "${3:-$_until}"
 }
 
-# Put files on the mirror that a node must not install, such as a newer release
-# of the other layout. publish() adds them to the checksums.
+# Put release VERSION on the server for TRACK, or for dev, and sign the list.
+publish() {
+  valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
+  _track=${2:-dev}
+  _folder=$(track_folder "$_track") || return 1
+  mkdir -p "$_folder"
+  _to=$_folder/canaveral-${_track}_$1
+  cp "$releases/$1/canaveral_$1.efi" "$_to.boot-$lab_arch.efi" || return 1
+  for _f in root-$lab_arch root-$lab_arch-verity; do
+    cp "$releases/$1/canaveral_$1.$_f.raw" "$_to.$_f.raw" || return 1
+  done
+  for _f in "$releases/$1"/canaveral-*_"$1".raw; do
+    [ -e "$_f" ] || continue
+    _pack=${_f##*/canaveral-}
+    cp "$_f" "$_to.${_pack%%_*}-$lab_arch.raw" || return 1
+  done
+  sign "$_track"
+}
+
+# Put files next to the releases of the dev track that a node must not install,
+# such as a newer release for other machines. publish() adds them to the list.
 decoy() {
-  mkdir -p "$work/mirror"
-  for _f in "$@"; do echo decoy > "$work/mirror/$_f"; done
+  _folder=$(track_folder dev) || return 1
+  mkdir -p "$_folder"
+  for _f in "$@"; do echo decoy > "$_folder/$_f"; done
 }
 
 # Serve the mirror in the foreground of a background job we own.

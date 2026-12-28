@@ -6,8 +6,8 @@ import { measureCore } from '../tools/build/debian-os/image.mjs';
 // Bytes of the system partition and the boot file, and of each driver pack.
 // Growth fails the build. Raise a limit together with the reason for it.
 const limits = {
-  arm64: { plain: 81_000_000, daemon: 101_000_000, network: 20_000_000, storage: 13_500_000, wifi: 95_000_000 },
-  'x86-64': { plain: 57_000_000, daemon: 82_000_000, network: 20_000_000, storage: 16_500_000, wifi: 95_000_000 },
+  arm64: { plain: 84_000_000, daemon: 104_000_000, network: 20_000_000, storage: 13_500_000, wifi: 95_000_000 },
+  'x86-64': { plain: 60_500_000, daemon: 85_500_000, network: 20_000_000, storage: 16_500_000, wifi: 95_000_000 },
 };
 const [variant, target, slot, boot, ...packs] = process.argv.slice(2);
 try {

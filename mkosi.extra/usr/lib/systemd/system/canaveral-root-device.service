@@ -1,8 +1,9 @@
 [Unit]
 Description=Find the disk of this system
 # An active system extension puts an overlay on /usr. systemd-sysupdate then no
-# longer finds the disk to update, unless this link tells it. Without -r, findmnt
-# pads the device number of SATA, SAS and USB disks with spaces.
+# longer finds the disk to update, unless this link tells it. It names one of the
+# two partitions below the device that / lies on. Without -r, findmnt pads device
+# numbers with spaces.
 DefaultDependencies=no
 Conflicts=shutdown.target
 After=systemd-udevd.service systemd-udev-trigger.service
@@ -12,7 +13,7 @@ Before=local-fs-pre.target systemd-sysext.service sysinit.target shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -ec 'ln -sfn "/dev/block/$$(findmnt -rn -o MAJ:MIN /)" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
+ExecStart=/bin/sh -ec 'set -- /sys/dev/block/"$$(findmnt -rn -o MAJ:MIN /)"/slaves/*/dev; ln -sfn "/dev/block/$$(cat "$$1")" /run/systemd/volatile-root; test -b /run/systemd/volatile-root'
 ExecStart=/usr/lib/canaveral-os/one-disk
 
 [Install]
