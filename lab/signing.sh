@@ -151,7 +151,12 @@ for part in "canaveral_2 $((bytes / 8192))" "canaveral-verity_2 $((checksums / 8
   if run "dd if=/dev/canaveral/$name of=/run/block skip=$block $at; dd if=/dev/zero of=/dev/canaveral/$name seek=$block $at; $read_all; r=\$?; dd if=/run/block of=/dev/canaveral/$name seek=$block $at; (exit \$r)" >/dev/null; then
     die "nobody notices a change to $name"
   fi
-  run "$read_all" >/dev/null || die "the system partition stays unreadable"
+  # It can take the kernel a moment to forget the changed block.
+  tries=0
+  until run "$read_all" >/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || die "the system partition stays unreadable"
+  done
   echo "ok: one changed block of $name is noticed when it is read"
 done
 run "journalctl -k -q -o cat | grep -a -m 4 'verity:.*corrupted'" || die "the log says nothing about the changes"
@@ -172,7 +177,16 @@ falls_back() {
   echo "ok: release 4 falls back with $1"
   run "mv $boot+0-3.efi $boot+3-0.efi && sync" >/dev/null || die "cannot try release 4 again"
 }
-run "dd if=/dev/zero of=/dev/canaveral/canaveral_4 bs=4096 seek=$((bytes / 8192)) count=1 conv=notrunc,fsync" || die "cannot change release 4"
+# The first block of the program that starts everything else. When systemd
+# cannot start that, it offers a shell.
+start=$(dump.erofs --path=/usr/lib/systemd/systemd -e "$folder/canaveral-dev_4.root-$lab_arch.raw" | sed -n 's/^ *0: .*: *\([0-9]*\)\.\..*/\1/p')
+[ "$((${start:-1} % 4096))" = 0 ] || die "cannot find systemd in release 4"
+change() { run "dd if=$1 of=/dev/canaveral/canaveral_4 bs=4096 skip=$2 seek=$3 count=1 conv=notrunc,fsync" || die "cannot change release 4"; }
+change /dev/zero 0 "$((start / 4096))"
+falls_back "a system that cannot start"
+if node_log "$node" "$off" | grep -a -q 'fallback shell'; then die "the machine offered a shell"; fi
+change /var/lib/slot "$((start / 4096))" "$((start / 4096))"
+change /dev/zero 0 "$((bytes / 8192))"
 falls_back "one changed block"
 run "for part in canaveral canaveral-verity; do cat /dev/canaveral/\${part}_2 > /dev/canaveral/\${part}_4; done; sync" 300 || true
 falls_back "the complete system of release 2 and its checksums"
