@@ -1,8 +1,7 @@
 [Unit]
 Description=Start the previous Canaveral OS release again
-# An update that is not complete does no harm, so it does not have to finish.
-Conflicts=canaveral-os-update.service canaveral-os-update-now.service
-After=canaveral-os-update.service canaveral-os-update-now.service
+# It stops an update that runs. The two are not in conflict for systemd,
+# because then the next look for an update would stop this.
 RequiresMountsFor=/var /efi
 
 [Service]

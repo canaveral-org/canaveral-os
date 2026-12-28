@@ -86,6 +86,17 @@ publish 2
 accept "looking again" node update-settings "$id" --track dev --install approval
 system "release 2 waits for approval" '"pendingVersion":"2"'
 expect "it was not installed" "$out" '"version":"1"'
+# The download hangs until the server lets go of it.
+echo "stall root-$lab_arch.raw 30" > "$mirror/.fault"
+accept "installing at once" node update-settings "$id" --track dev --install at-once
+for _ in $(seq 60); do grep -q "stall .*root-$lab_arch.raw" "$mirror.log" && break; sleep 1; done
+grep -q "stall .*root-$lab_arch.raw" "$mirror.log" || die "the download did not start"
+accept "waiting for approval, in the middle of the download" node update-settings "$id" --track dev --install approval
+rm "$mirror/.fault"
+# The machine gives up a download that hangs after a while. This ends it now.
+mirror_stop; mirror_start
+system "release 2 waits for approval again" '"message":"Release 2 is available and waits for approval'
+expect "the machine did not restart" "$out" "\"bootId\":\"$first\""
 
 step "5. approve the update"
 offset=$(log_size "$node")
