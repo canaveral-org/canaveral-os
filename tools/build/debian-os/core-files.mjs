@@ -67,6 +67,7 @@ const rules = [
 
   [service('systemd-timesyncd', 'systemd-time-wait-sync'), 'network', 'Set the clock, which certificates and signed updates depend on'],
   [/^\/usr\/lib\/systemd\/ntp-units\.d\/80-systemd-timesync\.list$/, 'network', 'Set the clock'],
+  [program('timeout'), 'network', 'Wait for the right time no longer than necessary'],
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],

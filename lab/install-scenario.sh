@@ -45,16 +45,22 @@ size=$(var_megabytes) || die "cannot read the size of /var"
 echo "ok: /var has $size MB"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 
-step "2. set the clock from the network"
+step "2. go on without a time server"
+# Nobody told this machine about one, and many networks block the usual ones.
+run "for _ in \$(seq 170); do systemctl -q is-active time-sync.target && break; sleep 1; done; systemctl is-active time-sync.target" 200 >/dev/null ||
+  die "services that wait for the right time wait forever"
+echo "ok: services that wait for the right time start anyway"
+
+step "3. set the clock from the network"
 # QEMU's network does not name a time server, as many routers do.
 run "mkdir -p /run/systemd/timesyncd.conf.d && printf '[Time]\nNTP=10.0.2.2\n' > /run/systemd/timesyncd.conf.d/lab.conf && systemctl restart systemd-timesyncd.service" >/dev/null ||
   die "the machine has no time service"
-run "for _ in \$(seq 60); do systemctl -q is-active time-sync.target && break; sleep 1; done; systemctl is-active time-sync.target" 90 >/dev/null ||
+run "for _ in \$(seq 60); do [ -e /run/systemd/timesync/synchronized ] && break; sleep 1; done; [ -e /run/systemd/timesync/synchronized ]" 90 >/dev/null ||
   die "the clock was not set"
 right_clock || die "the clock is wrong"
-echo "ok: the clock is right, and services can wait for that"
+echo "ok: the clock is right"
 
-step "3. restart"
+step "4. restart"
 reboot_node; off=$reboot_off
 booted 1 "$off"
 [ "$(var_megabytes)" = "$size" ] || die "/var changed its size again"
@@ -64,7 +70,7 @@ later "systemctl poweroff"
 for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
 [ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
 
-step "4. compare the partitions"
+step "5. compare the partitions"
 partitions > "$dir/after"
 [ "$(grep -v '^canaveral-var ' "$dir/before")" = "$(grep -v '^canaveral-var ' "$dir/after")" ] ||
   die "more than the state partition changed:
