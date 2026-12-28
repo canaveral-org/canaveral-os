@@ -1382,6 +1382,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('/var/lib/canaveral-core', './state')
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('/efi/EFI/Linux', './boot')
+    .replaceAll('/run/canaveral-os', './run')
     .replace('/usr/lib/canaveral-os/break-health', './break-health');
   write('health', probe);
   write('findmnt', [
@@ -1402,6 +1403,10 @@ test('the core probe checks the installed role before blessing a boot', t => {
     assert.equal(check.stdout, healthy
       ? 'canaveral-health: OK release 2 with canaverald\n'
       : 'canaveral-health: FAIL: canaverald did not reach its installed role\n');
+    // canaverald reads this, and an operator sees it.
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')), healthy
+      ? { state: 'healthy', message: '' }
+      : { state: 'failed', message: 'canaverald did not reach its installed role' });
   }
   const control = { daemonRunning: true, storePresent: true, raftRunning: true };
   const worker = { daemonRunning: true, storePresent: false, raftRunning: null, memberRunning: true };
