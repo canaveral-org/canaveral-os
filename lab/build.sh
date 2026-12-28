@@ -30,6 +30,7 @@ src=$(cd "$src" && pwd -P)
 . "$src/lab/lib.sh"
 case $work in /?*) ;; *) echo "CANAVERAL_OS_WORK must be an absolute path" >&2; exit 2 ;; esac
 if [ "$target" = x86-64 ]; then x86_pair; fi
+case $keys in /?*) ;; *) echo "CANAVERAL_OS_KEYS must be an absolute path" >&2; exit 2 ;; esac
 if ! command -v node >/dev/null; then
   echo "Checking the split image requires Node.js on the builder" >&2
   exit 2
@@ -71,11 +72,13 @@ install -m 0755 "$src/lab/capture-inventory.sh" "$work/tree/mkosi.postinst.d/60-
 mkdir -p "$work/tree/mkosi.finalize.d"
 install -m 0755 "$src/lab/split-core.sh" "$work/tree/mkosi.finalize.d/45-split-core"
 install -m 0755 "$src/lab/omit-root-kernel.sh" "$work/tree/mkosi.finalize.d/50-omit-kernel"
-set --
+# The lab signs with keys of its own, which only this work directory knows.
+[ -e "$keys" ] || sh "$src/tools/signing/make-keys.sh" make "$keys"
+set -- --extra-tree="$keys/image"
 if [ -n "$daemon" ]; then
   # Registry clients use the system CA bundle and the link's DNS servers.
   # Keep the plain OS baseline independent of the daemon's dependencies.
-  set -- --package=ca-certificates --package=systemd-resolved --profile=daemon
+  set -- "$@" --package=ca-certificates --package=systemd-resolved --profile=daemon
   # The unprivileged service needs to read its non-secret configuration.
   umask 022
   tree=$work/tree/mkosi.extra
@@ -122,9 +125,12 @@ mkosi --architecture="$lab_arch" --image-version="$version" \
   --package-cache-dir="$work/cache/packages" \
   --cache-dir="$work/cache" \
   --output-dir="$out" \
+  --secure-boot=yes --secure-boot-auto-enroll=no \
+  --secure-boot-key="$keys/boot.key" --secure-boot-certificate="$keys/boot.crt" \
   "$@" -f build
 root_slot=$out/canaveral_$version.root-$lab_arch.raw
 boot_file=$out/canaveral_$version.efi
+node "$src/lab/trim-slot.mjs" "$root_slot" "$out/canaveral_$version.root-$lab_arch-verity.raw"
 # Check both split files before replacing the previous release, even when
 # the builder is not producing the optional full measurement.
 variant=plain

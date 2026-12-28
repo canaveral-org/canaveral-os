@@ -1,10 +1,11 @@
+# Last, because a release that has its boot file starts.
 [Transfer]
 ProtectVersion=%A
 
 [Source]
 Type=url-file
-Path=http://10.0.2.2:8080/
-MatchPattern=canaveral_@v.efi
+Path={folder}
+MatchPattern=canaveral-{track}_@v.boot-%a.efi
 
 [Target]
 Type=regular-file

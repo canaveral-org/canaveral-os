@@ -30,6 +30,28 @@ function rootSlot() {
   return raw;
 }
 
+// The header of the checksums of a system partition with this many blocks.
+function checksums(blocks) {
+  const raw = Buffer.alloc(1 << 22);
+  raw.write('verity');
+  raw.writeUInt32LE(1, 8);
+  raw.write('sha256', 32);
+  raw.writeUInt32LE(4096, 64);
+  raw.writeUInt32LE(4096, 68);
+  raw.writeBigUInt64LE(BigInt(blocks), 72);
+  return raw;
+}
+
+// Stand-ins for the programs that make and use the keys of an update list.
+function signingTools(write) {
+  for (const name of ['gpg', 'gpgconf']) {
+    write('bin/' + name, `#!/bin/sh
+while [ $# -gt 0 ]; do case $1 in --output) echo fixture > "$2"; shift ;; esac; shift; done
+echo fixture
+`, 0o755);
+  }
+}
+
 function bootFile(machine, initrd = bootInitrd) {
   const initrdRawBytes = Math.ceil(initrd.length / 256) * 256;
   const uki = Buffer.alloc(768 + initrdRawBytes);
@@ -616,6 +638,8 @@ function checkedBuildFixture(t, { nativeZstd = true, withDaemon = false } = {}) 
   const cpioData = cpio([['./init', Buffer.from('init')]]);
   const initrd = compress(cpioData);
   write('slot.raw', rootSlot());
+  write('checksums.raw', checksums(8));
+  signingTools(write);
   coreTree(write, 'tree');
   write('bin/uname', '#!/bin/sh\necho "$HOST_CPU"\n', 0o755);
   write('bin/mkosi', [
@@ -623,6 +647,7 @@ function checkedBuildFixture(t, { nativeZstd = true, withDaemon = false } = {}) 
     'for arg do case "$arg" in --output-dir=*) out=${arg#*=} ;; --architecture=*) arch=${arg#*=} ;; esac; done',
     ...runInventoryHook,
     'cp "$FIXTURE/slot.raw" "$out/canaveral_2.root-$arch.raw"',
+    'cp "$FIXTURE/checksums.raw" "$out/canaveral_2.root-$arch-verity.raw"',
     'cp "$FIXTURE/boot.efi" "$out/canaveral_2.efi"',
     'for pack in network storage wifi; do echo pack > "$out/canaveral-${pack}_2.raw"; done',
   ].join('\n'), 0o755);
@@ -776,29 +801,39 @@ test('OS lab publishes both slot artifacts even beside a stale memory image', t 
   const { dir, write } = fixture(t);
   const lib = fileURLToPath(new URL('../../lab/lib.sh', import.meta.url));
   write('bin/uname', '#!/bin/sh\ntest "$1" = -m || exit 1\necho "$HOST_CPU"\n', 0o755);
+  signingTools(write);
   for (const [cpu, arch] of [['aarch64', 'arm64'], ['x86_64', 'x86-64']]) {
     const work = join(dir, cpu);
-    const artifacts = ['canaveral_2.efi', 'canaveral_2.root-' + arch + '.raw'];
-    for (const artifact of [...artifacts, 'canaveral-ram_2.efi']) {
+    const artifacts = { [`boot-${arch}.efi`]: 'canaveral_2.efi', [`network-${arch}.raw`]: 'canaveral-network_2.raw',
+      [`root-${arch}-verity.raw`]: `canaveral_2.root-${arch}-verity.raw`, [`root-${arch}.raw`]: `canaveral_2.root-${arch}.raw` };
+    for (const artifact of [...Object.values(artifacts), 'canaveral-ram_2.efi']) {
       write(join(cpu, 'release input', '2', artifact), artifact);
     }
+    write(join(cpu, 'keys/list-dev.key'), 'key');
+    write(join(cpu, 'keys/image/usr/lib/canaveral-os/tracks/dev/folder'), 'dev-7\n');
     const result = spawnSync('sh', ['-ec', '. "$1"; publish 2', 'os-test', lib], {
-      env: { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOST_CPU: cpu,
+      env: { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOST_CPU: cpu, CANAVERAL_OS_SRC: join(dirname(lib), '..'),
         CANAVERAL_OS_WORK: work, CANAVERAL_OS_RELEASES: join(work, 'release input'), LC_ALL: 'C' },
       encoding: 'utf8',
     });
     assert.equal(result.status, 0, result.stderr);
-    const mirror = join(work, 'mirror');
-    assert.deepEqual(readdirSync(mirror).sort(), ['SHA256SUMS', ...artifacts]);
-    const expected = artifacts.map(artifact =>
-      createHash('sha256').update(artifact).digest('hex') + '  ' + artifact + '\n').join('');
-    assert.equal(readFileSync(join(mirror, 'SHA256SUMS'), 'utf8'), expected);
+    assert.deepEqual(readdirSync(join(work, 'mirror')), ['dev-7']);
+    const folder = join(work, 'mirror/dev-7');
+    const lines = readFileSync(join(folder, 'SHA256SUMS'), 'utf8').trimEnd().split('\n');
+    const expires = lines.pop();
+    assert.match(expires, /^[0-9a-f]{64}  expires-\d{4}-\d\d-\d\d$/);
+    assert.deepEqual(lines, Object.entries(artifacts).map(([name, artifact]) =>
+      `${createHash('sha256').update(artifact).digest('hex')}  canaveral-dev_2.${name}`));
+    assert.deepEqual(readdirSync(folder).sort(),
+      ['SHA256SUMS', 'SHA256SUMS.gpg', ...lines.map(line => line.slice(66)), expires.slice(66)]);
   }
 });
 
 // Mimic mkosi's split files without copying the padding of a sparse slot.
 function splitArtifacts(write, ...steps) {
   const slot = write('bin/slot.raw', rootSlot());
+  write('bin/checksums.raw', checksums(8));
+  signingTools(write);
   const boot = write('bin/arm64.efi', bootFile(0xaa64));
   coreTree(write);
   write('bin/fsck.erofs', '#!/bin/sh\ncp -R "${0%/*}/core-tree" "${1#--extract=}"\n', 0o755);
@@ -811,6 +846,7 @@ function splitArtifacts(write, ...steps) {
     ...runInventoryHook,
     ...steps,
     'ln "${0%/*}/slot.raw" "$out/canaveral_$v.root-$arch.raw"',
+    'cp "${0%/*}/checksums.raw" "$out/canaveral_$v.root-$arch-verity.raw"',
     'cp "${0%/*}/$arch.efi" "$out/canaveral_$v.efi"',
     'for pack in network storage wifi; do echo pack > "$out/canaveral-${pack}_$v.raw"; done',
   ].join('\n'), 0o755);
@@ -827,12 +863,13 @@ test('ordinary arm64 builds enforce separate plain and daemon size limits withou
   writeFileSync(boot, bootFile(0xaa64, initrd));
   const daemon = write('canaverald', 'daemon', 0o755);
   write('core/src/apps/daemon/install/fixtures/canaveral-core.service', '[Service]\n');
-  for (const [binary, limit] of [['', 81_000_000], [daemon, 101_000_000]]) {
+  for (const [binary, limit] of [['', 84_000_000], [daemon, 104_000_000]]) {
     const root = rootSlot();
     const blocks = Math.floor((limit - 4096) / 4096);
     root.writeUInt32LE(blocks, 1060);
     writeFileSync(slot, root);
-    truncateSync(slot, 2 ** 31);
+    truncateSync(slot, blocks * 4096 + 2 ** 20);
+    write('bin/checksums.raw', checksums(blocks));
     const run = (...args) => spawnSync('sh', [join(src, 'lab/build.sh'), '2', ...args], {
       encoding: 'utf8', env: { PATH: join(dir, 'bin') + ':' + process.env.PATH,
         CANAVERAL_OS_SRC: src, CANAVERAL_OS_WORK: work, CANAVERAL_CORE_SRC: join(dir, 'core'),
@@ -896,9 +933,10 @@ test('ordinary x86-64 builds keep the previous release on a mismatched UKI or in
   large.writeUInt32LE(65536, 1060);
   writeFileSync(slot, large);
   truncateSync(slot, 65536 * 4096);
+  write('bin/checksums.raw', checksums(65536));
   const larger = run();
   assert.equal(larger.status, 1, larger.stderr);
-  assert.match(larger.stderr, /x86-64 plain: Core is \d+ bytes, above its 57000000-byte limit/);
+  assert.match(larger.stderr, /x86-64 plain: Core is \d+ bytes, above its 60500000-byte limit/);
   assert.equal(readFileSync(previous, 'utf8'), 'accepted');
 });
 
@@ -999,13 +1037,15 @@ test('native labs agree on the kernel, serial console, boot firmware and update 
       CANAVERAL_OS_SRC: src, CANAVERAL_OS_WORK: join(dir, cpu) },
   });
   for (const [cpu, arch, deb, serial, machine, firmware, vars] of [
-    ['aarch64', 'arm64', 'arm64', 'ttyAMA0', 'virt', 'AAVMF/AAVMF_CODE.no-secboot.fd', 'AAVMF/AAVMF_VARS.fd'],
-    ['x86_64', 'x86-64', 'amd64', 'ttyS0', 'q35', 'OVMF/OVMF_CODE_4M.fd', 'OVMF/OVMF_VARS_4M.fd'],
+    ['aarch64', 'arm64', 'arm64', 'ttyAMA0', 'virt', 'AAVMF/AAVMF_CODE.secboot.fd', 'AAVMF/AAVMF_VARS.fd'],
+    ['x86_64', 'x86-64', 'amd64', 'ttyS0', 'q35,smm=on', 'OVMF/OVMF_CODE_4M.secboot.fd', 'OVMF/OVMF_VARS_4M.fd'],
   ]) {
     const work = join(dir, cpu);
     const build = run(cpu, join(src, 'lab/build.sh'), '2');
     assert.equal(build.status, 0, build.stderr);
-    assert.ok(readFileSync(join(work, 'build-args'), 'utf8').split('\n').includes('--architecture=' + arch));
+    const options = readFileSync(join(work, 'build-args'), 'utf8').split('\n');
+    for (const option of ['--architecture=' + arch, '--secure-boot=yes', '--secure-boot-key=' + join(work, 'keys/boot.key'),
+      '--extra-tree=' + join(work, 'keys/image')]) assert.ok(options.includes(option), option);
     const staged = name => readFileSync(join(work, 'tree', name), 'utf8');
     assert.doesNotMatch(staged('mkosi.conf'), /linux-image-|^Architecture=|console=/m);
     assert.match(staged('mkosi.conf'), /^KernelModulesInitrd=no$/m);
@@ -1015,14 +1055,15 @@ test('native labs agree on the kernel, serial console, boot firmware and update 
     assert.ok(config.includes('[Match]\nArchitecture=' + arch + '\n'));
     assert.ok(config.includes('Packages=linux-image-' + deb + '\n'));
     assert.ok(config.includes('console=' + serial + ' '));
-    assert.ok(staged('mkosi.extra/usr/lib/sysupdate.d/10-root.transfer')
-      .includes('MatchPattern=canaveral_@v.root-%a.raw'));
-    const root = 'canaveral_2.root-' + arch + '.raw';
+    assert.ok(staged('mkosi.extra/usr/lib/canaveral-os/transfers/10-root.transfer')
+      .includes('MatchPattern=canaveral-{track}_@v.root-%a.raw'));
+    const root = 'canaveral-dev_2.root-' + arch + '.raw';
     const result = run(cpu, '-ec', [
       '. "$CANAVERAL_OS_SRC/lab/lib.sh"',
       '(cp() { echo "$*"; }; node_install trial)',
       'node_start trial',
       'publish 2',
+      '(cp() { :; }; plain_firmware trial; echo "$lab_machine $lab_secure $lab_code")',
     ].join('\n'));
     assert.equal(result.status, 0, result.stderr);
     const args = result.stdout.trim().split('\n');
@@ -1033,9 +1074,10 @@ test('native labs agree on the kernel, serial console, boot firmware and update 
     assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes/trial/vars.fd')));
     assert.equal(args[args.indexOf('-nic') + 1], 'user,model=virtio-net-pci');
     assert.ok(!args.includes('-netdev'));
-    assert.deepEqual(readFileSync(join(work, 'mirror', root)), rootSlot());
-    assert.deepEqual(readFileSync(join(work, 'mirror/canaveral_2.efi')), bootFile(arch === 'arm64' ? 0xaa64 : 0x8664));
-    assert.ok(readFileSync(join(work, 'mirror/SHA256SUMS'), 'utf8').includes(root));
+    assert.equal(args.at(-1), arch === 'arm64' ? 'virt  /usr/share/AAVMF/AAVMF_CODE.no-secboot.fd' : 'q35  /usr/share/OVMF/OVMF_CODE_4M.fd');
+    assert.deepEqual(readFileSync(join(work, 'mirror/dev-1', root)), rootSlot());
+    assert.deepEqual(readFileSync(join(work, `mirror/dev-1/canaveral-dev_2.boot-${arch}.efi`)), bootFile(arch === 'arm64' ? 0xaa64 : 0x8664));
+    assert.ok(readFileSync(join(work, 'mirror/dev-1/SHA256SUMS'), 'utf8').includes(root));
   }
   const old = write('other/releases/2/old', 'stored release');
   const unknown = run('other', join(src, 'lab/build.sh'), '2');
@@ -1080,7 +1122,7 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.equal(args[0], join(dir, 'bin/qemu-system-' + guest));
       assert.equal(args[args.indexOf('-accel') + 1], guest === cpu ? 'kvm' : 'tcg,thread=multi');
       assert.equal(args[args.indexOf('-cpu') + 1], guest === cpu ? 'host' : 'max');
-      assert.equal(args[args.indexOf('-machine') + 1], guest === 'x86_64' ? 'q35' : 'virt');
+      assert.equal(args[args.indexOf('-machine') + 1], guest === 'x86_64' ? 'q35,smm=on' : 'virt');
       assert.ok(args.includes('if=none,id=system,format=raw,file=' + join(work, 'nodes', node, 'disk.raw')));
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
@@ -1146,7 +1188,8 @@ test('the A/B trial stages one stripped release daemon in all three images and k
   const work = join(dir, 'lab work');
   const core = join(dir, 'core source');
   for (const name of ['lab/build.sh', 'lab/lib.sh', 'lab/split-core.sh', 'lab/capture-inventory.sh', 'lab/check-core-files.mjs', 'lab/omit-root-kernel.sh',
-    'lab/check-core-size.mjs', 'tools/build/debian-os/image.mjs', 'tools/build/debian-os/initrd.mjs',
+    'lab/check-core-size.mjs', 'lab/trim-slot.mjs', 'tools/signing/make-keys.sh', 'tools/signing/firmware-keys.mjs',
+    'tools/build/debian-os/verity.mjs', 'tools/build/debian-os/image.mjs', 'tools/build/debian-os/initrd.mjs',
     'tools/build/debian-os/inventory.mjs', 'tools/build/debian-os/firmware.mjs',
     'tools/build/debian-os/update-libraries.mjs', 'tools/build/debian-os/core-files.mjs',
     'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os.mjs',
@@ -1169,7 +1212,7 @@ test('the A/B trial stages one stripped release daemon in all three images and k
   ].join('\n'), 0o755);
   splitArtifacts(write,
     'for arg do case "$arg" in --extra-tree=*)',
-    '  test -f "${arg#*=}/usr/lib/canaveral-os/break-health"; touch "$out/broken" ;; esac; done',
+    '  [ ! -f "${arg#*=}/usr/lib/canaveral-os/break-health" ] || touch "$out/broken" ;; esac; done',
     'cp -R mkosi.extra "$out/staged"',
     'printf "%s\\n" "$@" > "$out/args"',
   );
@@ -1274,16 +1317,26 @@ test('default Ethernet DHCPv4 identity survives a transient machine ID', () => {
   assert.match(sections.find(s => s.startsWith('[DHCPv4]')) ?? '', /^ClientIdentifier=mac$/m);
 });
 
+// What a machine shows about / of release 2, which lies on two partitions.
+function checkedRoot(write) {
+  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo 254:0 ;; esac\n', 0o755);
+  write('sys/dev/block/254:0/uevent', 'DEVNAME=dm-0\n');
+  write('sys/dev/block/254:0/slaves/sda2/uevent', 'DEVNAME=sda2\nPARTNAME=canaveral_2\n');
+  write('sys/dev/block/254:0/slaves/sda3/uevent', 'DEVNAME=sda3\nPARTNAME=canaveral-verity_2\n');
+  return write('dev/dm-0', 'system');
+}
+
 test('a missing driver pack stops only a release that is still on trial', t => {
   const { dir, write } = fixture(t);
   write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2')
-    .replaceAll('/var/lib/extensions', './extensions')
+    .replaceAll('/var/lib/canaveral-os/driver-packs', './extensions')
     .replaceAll('/usr/lib/extension-release.d', './active')
     .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('/run/canaveral-os', './run')
-    .replaceAll('>/dev/console', '>&1'));
-  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac\n', 0o755);
+    .replaceAll('>/dev/console', '>&1')
+    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/'));
+  const checked = checkedRoot(write);
   const boot = file => {
     rmSync(join(dir, 'boot'), { recursive: true, force: true });
     write(`boot/${file}`);
@@ -1303,36 +1356,40 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
+  rmSync(checked);
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: the system partition is damaged or was changed\n']);
 });
 
-test('a driver pack loads only when it is the one built with this release', t => {
+test('only the driver packs built with this release load', t => {
   const { dir, write } = fixture(t);
   write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
-    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/usr/lib/canaveral-os/', './')
-    .replaceAll('/var/lib/extensions', './extensions').replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
+    .replaceAll('/usr/lib/canaveral-os/', './').replace('packs=/var/lib/canaveral-os/driver-packs', `packs=${dir}/packs`)
+    .replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
   const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
   write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
-  const pack = (name, text = name) => write(`extensions/${name}.raw`, text);
+  const pack = (name, text = name) => write(`packs/${name}.raw`, text);
   const check = () => {
     const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
     assert.equal(status, 0, stderr);
     assert.equal(stderr, stdout);
-    const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
-    return [stdout, hidden];
+    return [stdout, readdirSync(join(dir, 'run/extensions')).sort()];
   };
   assert.deepEqual(check(), ['', []]);
   pack('canaveral-network_2');
   pack('canaveral-storage_2', 'canaveral-storage_X');
-  // Other releases and other add-ons are not this release's to judge.
-  pack('canaveral-network_1', 'damaged');
-  pack('canaveral-containerd_2', 'damaged');
-  const files = readdirSync(join(dir, 'extensions'));
-  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n',
-    ['canaveral-network_1', 'canaveral-storage_2']]);
+  pack('canaveral-network_1');
+  // Someone with the disk in hand can add any file, also with a clever name.
+  pack('canaveral-evil_2');
+  pack('canaveral-network_3\n' + line('canaveral-network_2').slice(0, -5), 'evil');
+  write('packs/evil/usr/lib/evil');
+  write('run/extensions/evil/usr/lib/evil');
+  const files = readdirSync(join(dir, 'packs'));
+  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n', ['canaveral-network_2.raw']]);
+  assert.equal(readFileSync(join(dir, 'run/extensions/canaveral-network_2.raw'), 'utf8'), 'canaveral-network_2');
   // The files stay, so the next update still knows which packs to fetch.
-  assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
+  assert.deepEqual(readdirSync(join(dir, 'packs')), files);
   pack('canaveral-storage_2');
-  assert.deepEqual(check(), ['', ['canaveral-network_1']]);
+  assert.deepEqual(check(), ['', ['canaveral-network_2.raw', 'canaveral-storage_2.raw']]);
 });
 
 test('a machine with two copies of the same disk waits until one is gone', t => {
@@ -1385,11 +1442,10 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('/run/canaveral-os', './run')
-    .replace('/usr/lib/canaveral-os/break-health', './break-health');
+    .replace('/usr/lib/canaveral-os/break-health', './break-health')
+    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/');
   write('health', probe);
-  write('findmnt', [
-    '#!/bin/sh', 'case "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac',
-  ].join('\n'), 0o755);
+  checkedRoot(write);
   write('seq', '#!/bin/sh\necho 1\n', 0o755);
   write('sleep', '#!/bin/sh\nexit 0\n', 0o755);
   write('systemd-run', [

@@ -1,0 +1,76 @@
+#!/bin/sh
+# Install the newest release of the track that this machine follows. The next
+# start then tries it. /var/lib/canaveral-os/update.conf holds the choices:
+#
+#   track=dev|nightly|stable    without one, nothing is installed
+#   source=URL                  another server with the same folders
+#
+# Who may sign for a track, and the name of its folder, are part of the image.
+set -eu
+here=/usr/lib/canaveral-os
+settings=/var/lib/canaveral-os/update.conf
+work=/run/canaveral-os/update
+say() { echo "canaveral-update: $*" >&2; }
+refuse() { say "refused: $*"; exit 1; }
+setting() { [ ! -e "$settings" ] || sed -n "s/^$1=//p" "$settings" | tail -n 1; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+# shellcheck source=/dev/null
+. /usr/lib/os-release
+
+track=$(setting track)
+[ -n "$track" ] || { say "this machine follows no track, so it does not look for updates"; exit 0; }
+case $track in dev|nightly|stable) ;; *) refuse "there is no track named $track" ;; esac
+source=$(setting source)
+[ -n "$source" ] || source=$(cat "$here/update-source")
+case $source in
+  *[!A-Za-z0-9._:/~-]*) refuse "the address of the update server is not valid" ;;
+  http://*|https://*) ;;
+  *) refuse "the address of the update server is not valid" ;;
+esac
+folder=${source%/}/$(cat "$here/tracks/$track/folder")
+case $(uname -m) in aarch64) arch=arm64 ;; *) arch=x86-64 ;; esac
+
+# systemd takes the keys from one fixed place. Show it only those of this track.
+# The unit runs this in its own view of the file system.
+rm -rf "$work"
+mkdir -p "$work/definitions"
+mount --bind "$here/tracks/$track/keys.gpg" /usr/lib/systemd/import-pubring.gpg
+
+# The list says which files exist and what they contain.
+list=$work/list
+if ! /usr/lib/systemd/systemd-pull raw --direct --verify=signature "$folder/SHA256SUMS" - > "$list" 2> "$work/log"; then
+  cat "$work/log" >&2
+  if grep -q 'Signature verification failed' "$work/log"; then
+    refuse "nobody who may publish for the $track track signed the update list"
+  elif grep -q 'SHA256SUMS\.gpg failed with code 404' "$work/log"; then
+    refuse "the update list is not signed"
+  fi
+  say "cannot get the update list from $source"
+  exit 1
+fi
+expires=$(sed -n 's/^[0-9a-f]\{64\}  expires-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)$/\1/p' "$list" | sort | head -n 1)
+[ -n "$expires" ] || refuse "the update list has no end date"
+[ "$(date -u +%Y%m%d)" -le "$(echo "$expires" | tr -d -)" ] || refuse "the update list was valid until $expires"
+newest=$(sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.boot-$arch\.efi\$/\1/p" "$list" | sort -V | tail -n 1)
+[ -n "$newest" ] || refuse "the update list has no release for the $track track on this kind of machine"
+if [ "$newest" = "$IMAGE_VERSION" ]; then say "release $IMAGE_VERSION is the newest"; exit 0; fi
+newer "$newest" "$IMAGE_VERSION" || refuse "release $newest is older than $IMAGE_VERSION, which runs now"
+# The other slot holds the release to go back to. It has to stay until this
+# one has shown that it works.
+[ -e "/efi/EFI/Linux/canaveral_$IMAGE_VERSION.efi" ] || { say "release $IMAGE_VERSION first has to pass its own check"; exit 1; }
+
+for transfer in "$here"/transfers/*.transfer; do
+  name=${transfer##*/}
+  # A machine keeps the driver packs that it has, each in the version of its release.
+  case $name in
+    15-driver-*)
+      pack=${name#15-driver-}
+      set -- /var/lib/canaveral-os/driver-packs/canaveral-"${pack%.transfer}"_*.raw
+      [ -e "$1" ] || continue ;;
+  esac
+  sed "s|{folder}|$folder/|; s|{track}|$track|" "$transfer" > "$work/definitions/$name"
+done
+say "installing release $newest of the $track track"
+/usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update "$newest" ||
+  { say "release $newest could not be installed"; exit 1; }
+say "release $newest is installed and starts at the next restart"
