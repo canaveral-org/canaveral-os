@@ -18,7 +18,10 @@ for name in network storage wifi; do
     fi
     mkdir -p "/run/extensions/$id"
     if [ "$id" = "canaveral-${name}_$IMAGE_VERSION" ]; then
-      echo "canaveral-driver-packs: warning: $id is damaged and set aside" >/dev/console
+      warning="canaveral-driver-packs: warning: $id is damaged and set aside"
+      echo "$warning" >&2
+      # Not every machine has the console.
+      echo "$warning" >/dev/console || true
     fi
   done
 done

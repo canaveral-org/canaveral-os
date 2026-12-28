@@ -1313,6 +1313,7 @@ test('a driver pack loads only when it is the one built with this release', t =>
   const check = () => {
     const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
     assert.equal(status, 0, stderr);
+    assert.equal(stderr, stdout);
     const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
     return [stdout, hidden];
   };
