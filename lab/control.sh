@@ -61,6 +61,7 @@ step "2. see the version and health"
 system "the machine reports itself as healthy" '"health":{"state":"healthy"}'
 expect "its version is known" "$out" '"version":"1"'
 expect "the report is current" "$out" '"state":"current"'
+expect "the machine says what it can be asked" "$out" '"actions":\["restart","update","update-settings","go-back"\]'
 first=$(boot_id)
 [ "$first" = "$(run "cat /proc/sys/kernel/random/boot_id" | tr -d '\r')" ] || die "the report names another start than $first"
 
@@ -73,7 +74,6 @@ run "[ \"\$(stat -c '%U:%G %a' /run/canaveral-os/control.sock)\" = 'root:canaver
 echo "ok: only the socket is open to it"
 
 step "4. choose what it installs and when"
-expect "the machine says what it can be asked" "$out" '"actions":\["restart","update","update-settings","go-back"\]'
 # Which server it asks is not a choice of the API.
 run "echo source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null || die "cannot choose the lab's server"
 accept "installing at night" node update-settings "$id" --track dev --install night --hours 22-04
@@ -97,8 +97,8 @@ system "the machine runs release 2 and can go back" '"previousVersion":"1"'
 expect "the API shows the new version" "$out" '"version":"2"'
 
 step "6. go back"
-refuse "going back to a release that is not there" changed node go-back "$id" --version 7
 seen=$(boot_id)
+refuse "going back to a release that is not there" changed node go-back "$id" --version 7
 offset=$(log_size "$node")
 accept "going back" --operation-id 00000000-0000-4000-8000-000000000006 node go-back "$id" --version 1 --boot-id "$seen"
 booted 1 "$offset"
