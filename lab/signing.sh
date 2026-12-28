@@ -154,7 +154,7 @@ for part in "canaveral_2 $((bytes / 8192))" "canaveral-verity_2 $((checksums / 8
   run "$read_all" >/dev/null || die "the system partition stays unreadable"
   echo "ok: one changed block of $name is noticed when it is read"
 done
-run "journalctl -k -q -o cat | grep -a 'verity:.*corrupted' | sort | uniq -c" || die "the log says nothing about the changes"
+run "journalctl -k -q -o cat | grep -a -m 4 'verity:.*corrupted'" || die "the log says nothing about the changes"
 
 step "6. change release 4 before its first start"
 publish 4
