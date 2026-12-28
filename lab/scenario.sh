@@ -58,7 +58,7 @@ run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && 
 adapters=2
 check_lease
 check_pack() {
-  out=$(run "ls /usr/lib/extension-release.d /var/lib/extensions; ls -l /sys/class/net/e*/device/driver")
+  out=$(run "ls -1 /usr/lib/extension-release.d /var/lib/extensions; ls -l /sys/class/net/e*/device/driver")
   echo "$out"
   expect "the pack of release $1 is active" "$out" "extension-release.canaveral-network_$1\$"
   [ "$(printf '%s\n' "$out" | grep -c extension-release.canaveral-network)" = 1 ] || die "more than one network pack is active"
@@ -80,7 +80,7 @@ expect "the machine lacks its drivers" "$log" "canaveral-health: warning: driver
 echo "ok: a release that already worked stays up"
 adapters=1
 check_lease
-out=$(run "ls /usr/lib/extension-release.d /var/lib/extensions")
+out=$(run "ls -1 /usr/lib/extension-release.d /var/lib/extensions")
 expect "the damaged pack has another name" "$out" '^canaveral-network_1\.raw\.damaged$'
 expect "the other pack still loads" "$out" '^extension-release\.canaveral-storage_1$'
 
