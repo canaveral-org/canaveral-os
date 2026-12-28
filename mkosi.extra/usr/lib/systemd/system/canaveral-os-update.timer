@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for a newer Canaveral OS release now and then
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=15min
+# So that not all machines ask at the same moment.
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target
