@@ -1281,6 +1281,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replaceAll('/var/lib/extensions', './extensions')
     .replaceAll('/usr/lib/extension-release.d', './active')
     .replaceAll('/efi/EFI/Linux', './boot')
+    .replaceAll('/run/canaveral-os', './run')
     .replaceAll('>/dev/console', '>&1'));
   write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo canaveral_2 ;; esac\n', 0o755);
   const boot = file => {
@@ -1298,6 +1299,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('extensions/canaveral-network_1.raw');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
   assert.deepEqual(boot('canaveral_2.efi'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')), { state: 'healthy', message: 'driver pack network is not active' });
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);

@@ -8,8 +8,10 @@ StandardInput=socket
 StandardOutput=null
 StandardError=journal
 RuntimeMaxSec=10s
-# canaverald asks for the status several times a minute.
+# canaverald asks for the status several times a minute, so what systemd says
+# about that stays out of the log. Why a request failed does not.
 LogLevelMax=notice
+SyslogLevel=notice
 # The service manager takes orders from root only. Nothing here needs more.
 CapabilityBoundingSet=
 AmbientCapabilities=

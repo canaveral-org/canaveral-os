@@ -57,7 +57,8 @@ first=$(boot_id)
 
 step "3. the daemon itself can change nothing"
 for try in "systemctl reboot" "systemctl start canaveral-os-restart.timer" "systemctl stop systemd-networkd.service"; do
-  if run "systemd-run --quiet --wait --pipe --collect --uid=canaveral-core $try" >/dev/null; then die "the daemon's account may run: $try"; fi
+  if out=$(run "systemd-run --quiet --wait --pipe --collect --uid=canaveral-core $try 2>&1"); then die "the daemon's account may run: $try"; fi
+  expect "the daemon's account may not run: $try" "$out" '[Dd]enied\|[Aa]uthentication required'
 done
 run "[ \"\$(stat -c '%U:%G %a' /run/canaveral-os/control.sock)\" = 'root:canaveral-core 660' ]" || die "others may use the socket"
 echo "ok: only the socket is open to it"
@@ -86,5 +87,6 @@ step "6. the daemon restarts without the machine"
 run "systemctl restart canaveral-core.service" || die "the daemon did not restart"
 system "the machine reports itself again" "\"bootId\":\"$second\""
 expect "nothing is about to restart" "$out" '"restarting":false'
-[ "$(run "journalctl -b -o cat --grep 'request of canaverald|canaveral-os-control@' | grep -vc '^-- '" | tail -n 1)" = 0 ] || die "every report fills the journal"
+out=$(run "journalctl -b -o cat > /run/lines && [ -s /run/lines ] && ! grep -e 'request of canaverald' -e canaveral-os-control@ /run/lines") || die "the reports fill the journal: $out"
+echo "ok: the reports leave nothing in the journal"
 printf '\nALL STEPS PASSED\n'
