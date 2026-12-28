@@ -160,6 +160,26 @@ packs() {
   out=$(run "ls -1 /efi/EFI/Linux; cat /var/lib/canaveral-marker"); printf '%s\n' "$out"
   expect "release 2 has no tries left" "$out" '^canaveral_2+0-3\.efi$'
   expect "the data survived" "$out" '^node-state-survives$'
+
+  step "packs: go back to a release with fewer driver packs"
+  fresh; mirror_stop; rm -rf "$work/mirror"; mirror_start
+  disk_from 1/canaveral-memory-disk_1.raw own
+  sh "$(dirname "$0")/memory.sh" 2 network storage >/dev/null
+  publish 2
+  sh "$(dirname "$0")/memory.sh" 2 >/dev/null
+  # shellcheck disable=SC2046 # several options
+  node_bare "$node" -nic user,model=virtio-net-pci -device virtio-scsi-pci $(scsi own 1)
+  booted 1 0
+  follow_by_hand dev
+  update
+  reboot_node; booted 2 "$reboot_off"
+  blessed 2
+  expect "it learns the new pack" "$(run "echo packs: \$(cat /var/lib/canaveral-os/memory-packs)")" '^packs: network storage$'
+  run "systemctl start canaveral-os-go-back.service" >/dev/null || die "the machine does not go back"
+  reboot_node; booted 1 "$reboot_off"
+  blessed 1
+  expect "release 1 works again" "$(run "ls -1 /efi/EFI/Linux")" '^canaveral_1\.efi$'
+  expect "and it knows only its own packs" "$(run "echo packs: \$(cat /var/lib/canaveral-os/memory-packs)")" '^packs: network$'
 }
 
 # The machine says TEXT, does nothing else, and tries again.

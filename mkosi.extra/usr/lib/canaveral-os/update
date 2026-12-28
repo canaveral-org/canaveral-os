@@ -169,6 +169,8 @@ if [ "$action" = --go-back ]; then
   [ -z "$pending" ] || finish restart-needed "Release $pending is installed and starts at the next restart. There is no other release to go back to."
   [ -n "$previous" ] || give_up "There is no previous release on this machine."
   skip "$running"
+  # It worked here before, maybe with fewer driver packs.
+  rm -f "$state/memory-packs"
   pending=$previous previous=
   prefer "$pending"
   restart "Going back to release $pending."
