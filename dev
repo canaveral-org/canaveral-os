@@ -39,7 +39,7 @@ case $cmd in
 check)
   cd "$here"
   sh tools/ci/check-syntax.sh
-  exec node --test tools/build/*.test.mjs tools/ci/*.test.mjs ;;
+  exec node --test tools/build/*.test.mjs tools/ci/*.test.mjs tools/signing/*.test.mjs ;;
 restart|build|os|up|down|reset|status|cli|logs|image|sh|vm) lab_dev "$cmd" "$@" ;;
 lab)
   if limactl list -q 2>/dev/null | grep -qx "$lab"; then

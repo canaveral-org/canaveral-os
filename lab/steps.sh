@@ -31,6 +31,8 @@ $2"
 }
 # Wait for release VERSION to pass its probe after byte OFFSET, then for the shell.
 # It turns the echo off: a busy console prints it late, in the middle of output.
+# Kernel messages below an error stay in the journal from then on, because one
+# can land in the middle of the marker that run() waits for.
 booted() {
   boot_probe "$1" "$2"
   boot_console "$1"
@@ -43,7 +45,7 @@ boot_probe() {
 }
 boot_console() {
   booted_end=$(( $(date +%s) + 120 ))
-  until run "stty -echo" 10 >/dev/null 2>&1; do
+  until run "stty -echo && echo 4 > /proc/sys/kernel/printk" 10 >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$booted_end" ] || die "no shell on release $1"
     # A line that arrived in part can leave the shell waiting for a closing
     # quote. Ctrl-C ends that, and there is nothing else to interrupt yet.
@@ -71,11 +73,30 @@ blessed() {
   run "for _ in \$(seq 60); do systemctl -q is-active systemd-bless-boot.service && break; sleep 1; done; systemctl is-active systemd-bless-boot.service" 90 ||
     die "release $1 was not blessed"
 }
-update() {
-  update_out=$(run "/usr/lib/systemd/systemd-sysupdate --verify=no update" 900) || die "sysupdate failed:
-$update_out"
-  printf "%s\n" "$update_out" | grep -a "Successfully installed" || die "sysupdate installed nothing"
+# Let the node follow TRACK on the server of the lab.
+follow() {
+  run "mkdir -p /var/lib/canaveral-os && printf '%s\n' track=$1 source=http://10.0.2.2:$mirror_port > /var/lib/canaveral-os/update.conf" >/dev/null ||
+    die "cannot choose the $1 track"
 }
+# Let the node look for an update. What it says goes to update_out.
+try_update() {
+  update_out=$(run "systemctl start canaveral-os-update.service; r=\$?; journalctl --sync; journalctl -q -o cat -I -u canaveral-os-update.service; (exit \$r)" 900)
+}
+update() {
+  try_update || die "the update failed:
+$update_out"
+  expect "the update is installed" "$update_out" "is installed and starts at the next restart"
+}
+# The partitions under /, /var and /efi, as paths that show their disk.
+partitions() {
+  run "for m in / /var /efi; do ls \$m >/dev/null; b=/sys/dev/block/\$(findmnt -rn -o MAJ:MIN -t erofs,ext4,vfat \$m); for d in \$b \$b/slaves/*; do [ ! -e \$d/partition ] || (cd \$d && pwd -P); done; done"
+}
+# The two partitions of the system slot in use, by name.
+slot() { run "grep -h ^PARTNAME= /sys/dev/block/\$(findmnt -rn -o MAJ:MIN /)/slaves/*/uevent"; }
+# How often release VERSION started its kernel after byte OFFSET.
+starts() { node_log "$node" "$2" | grep -a -c "Kernel command line: .*/canaveral_$1 " || true; }
+# Type a command on QEMU's own console. The scenario gives it a socket.
+monitor() { echo "$1" | socat -t 2 - "UNIX-CONNECT:$(node_dir "$node")/monitor/sock" >/dev/null; }
 # Run a shell line that ends the shell it is typed in, once that has answered.
 later() { run "(sleep 3; $1) & true" >/dev/null || die "the node did not take: $1"; }
 reboot_node() { reboot_off=$(log_size "$node"); later "systemctl reboot"; }

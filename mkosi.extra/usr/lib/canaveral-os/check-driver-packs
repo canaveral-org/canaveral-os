@@ -1,27 +1,20 @@
 #!/bin/sh
-# systemd-sysext loads no extension at all when it cannot read one of them. So
-# before it starts, hide each driver pack that is not exactly the one that was
-# built with this release. An empty directory with its name does that until the
-# next start. The file stays, and the next update brings the pack of its release.
+# systemd-sysext loads every extension that it finds, no matter who made it. The
+# system keeps /var/lib/extensions empty, and this offers exactly the driver packs
+# that were built with this release. A pack that is different stays where it is.
+# The next update brings the pack of its own release.
 set -eu
-# shellcheck source=/dev/null
-. /usr/lib/os-release
-for name in network storage wifi; do
-  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
-    [ -e "$pack" ] || continue
-    id=${pack##*/}
-    id=${id%.raw}
-    digest=$(sha256sum < "$pack" | cut -d " " -f 1)
-    if grep -Fqx "$digest  $id.raw" /usr/lib/canaveral-os/driver-packs.sha256; then
-      rm -rf "/run/extensions/$id"
-      continue
-    fi
-    mkdir -p "/run/extensions/$id"
-    if [ "$id" = "canaveral-${name}_$IMAGE_VERSION" ]; then
-      warning="canaveral-driver-packs: warning: $id is damaged and set aside"
-      echo "$warning" >&2
-      # Not every machine has the console.
-      echo "$warning" >/dev/console || true
-    fi
-  done
-done
+packs=/var/lib/canaveral-os/driver-packs
+rm -rf /run/extensions
+mkdir -p /run/extensions
+while read -r digest file; do
+  [ -e "$packs/$file" ] || continue
+  if [ "$(sha256sum < "$packs/$file" | cut -d " " -f 1)" = "$digest" ]; then
+    ln -s "$packs/$file" "/run/extensions/$file"
+    continue
+  fi
+  warning="canaveral-driver-packs: warning: ${file%.raw} is damaged and set aside"
+  echo "$warning" >&2
+  # Not every machine has the console.
+  echo "$warning" >/dev/console || true
+done < /usr/lib/canaveral-os/driver-packs.sha256

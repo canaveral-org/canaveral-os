@@ -1,0 +1,15 @@
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path={folder}
+MatchPattern=canaveral-{track}_@v.root-%a-verity.raw
+
+[Target]
+Type=partition
+Path=auto
+MatchPattern=canaveral-verity_@v
+MatchPartitionType=root-verity
+InstancesMax=2
+ReadOnly=yes
