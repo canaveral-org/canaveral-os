@@ -23,13 +23,14 @@ ReadWritePaths=/run/canaveral-os /var/lib/canaveral-os
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-PrivateNetwork=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectKernelLogs=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+# No network, only the local sockets of other services. A network namespace of
+# its own would add nothing, and networkctl refuses to work in one.
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes
