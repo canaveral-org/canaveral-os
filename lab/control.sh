@@ -151,7 +151,7 @@ look "the services show canaverald" '"name":"canaveral-core.service"[^}]*"state"
 core=$(printf '%s\n' "$out" | sed -n 's/.*"name":"canaveral-core.service"[^}]*"startId":"\([0-9a-f]*\)".*/\1/p')
 [ -n "$core" ] || die "canaverald has no start: $out"
 look "the hardware shows the disk" '"disks":\[{"bytes":[1-9]' node hardware "$id"
-expect "the hardware shows the network port" "$out" '"addresses":\["10.0.2.15/24"[^}]*"kind":"ether"[^}]*"state":"routable"'
+expect "the hardware shows the network port" "$out" '"addresses":\[[^]]*"10.0.2.15/24"[^}]*"kind":"ether"[^}]*"state":"routable"'
 expect "the hardware shows the free room" "$out" '"freeBytes":[1-9]'
 look "the log has lines of the health check" '"text":"canaveral-health: OK release 1' node log "$id" --service canaveral-health.service --lines 20
 look "the log has lines of the kernel" '"from":"kernel"' node log "$id" --lines 500
