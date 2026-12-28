@@ -31,7 +31,19 @@ check_lease() {
 }
 
 step "1. install and boot release 1"
-node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack; booted 1 0
+# A second disk holds the same release, like a USB stick that stays in the
+# machine. It has the same partition names but ids of its own.
+cp --sparse=always "$dir/disk.raw" "$dir/other.raw"
+for part in 1 2 3 4; do sfdisk -q --part-uuid "$dir/other.raw" "$part" "$(cat /proc/sys/kernel/random/uuid)"; done
+node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
+  -drive "if=none,id=other,format=raw,file=$dir/other.raw" -device virtio-blk-pci,drive=other,bootindex=1
+booted 1 0
+check_disk() {
+  out=$(run "ls /efi >/dev/null; findmnt -rn -o SOURCE -t erofs,ext4,vfat /; findmnt -rn -o SOURCE /var; findmnt -rn -o SOURCE -t vfat /efi; ls -d /sys/class/block/vda4")
+  [ "$(printf '%s\n' "$out" | grep -c '^/dev/sda[1-4]$')" = 3 ] || die "the system also uses the other disk: $out"
+  expect "the system uses only the disk it started from" "$out" '^/sys/class/block/vda4$'
+}
+check_disk
 check_lease
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
 echo "$out"
@@ -73,6 +85,7 @@ expect "release 2 staged with 3 tries" "$out" 'canaveral_2+3-0\.efi'
 reboot_node; off=$reboot_off
 booted 2 "$off"
 blessed 2
+check_disk
 check_lease
 check_pack 2
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; ls /efi/EFI/Linux; cat /var/lib/canaveral-marker")
@@ -94,7 +107,7 @@ booted 2 "$off"
 check_lease
 check_pack 2
 log=$(node_log "$node" "$off")
-boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=canaveral_3 " || true)
+boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=/dev/canaveral/canaveral_3 " || true)
 fails=$(printf '%s\n' "$log" | grep -a -c "canaveral-health: FAIL" || true)
 echo "release 3: $boots boots, $fails failed probes"
 [ "$boots" -eq 3 ] || die "expected 3 boots of release 3, saw $boots"
@@ -111,7 +124,7 @@ run "mv /efi/EFI/Linux/canaveral_3+0-3.efi /efi/EFI/Linux/canaveral_3+3-0.efi &&
 reboot_node; off=$reboot_off
 booted 2 "$off"
 log=$(node_log "$node" "$off")
-boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=canaveral_3 " || true)
+boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=/dev/canaveral/canaveral_3 " || true)
 [ "$boots" -eq 3 ] || die "expected 3 boots of the damaged release, saw $boots"
 printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
 echo "ok: fell back to release 2 from early boot"

@@ -1085,7 +1085,7 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
       assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
-        ['virtio-scsi-pci', 'scsi-hd,drive=system', 'virtio-net-pci,netdev=lan,mac=' + mac]);
+        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=0', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
       assert.equal(start(node).stdout, result.stdout);
@@ -1300,6 +1300,25 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('indeterminate'), [0, ok]);
+});
+
+test('a machine with two copies of the same disk waits until one is gone', t => {
+  const { dir, write } = fixture(t);
+  write('one-disk', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/one-disk', import.meta.url), 'utf8')
+    .replaceAll('/run/udev/data', './data').replaceAll('>/dev/console', '>&1'));
+  write('udevadm', '#!/bin/sh\necho "$*"\n', 0o755);
+  write('systemctl', '#!/bin/sh\necho "$*"\n', 0o755);
+  write('sleep', '#!/bin/sh\nrm data/b8:4\n', 0o755);
+  const start = () => spawnSync('sh', ['one-disk'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+  const own = 'S:disk/by-partlabel/canaveral-var\nS:canaveral/canaveral-var\n';
+  write('data/b259:4', own);
+  // Another disk has the same names, but the machine did not start from it.
+  write('data/b8:4', 'S:disk/by-partlabel/canaveral-var\n');
+  assert.deepEqual([start().status, start().stdout], [0, 'settle --timeout=30\n']);
+  write('data/b8:4', own);
+  const { status, stdout } = start();
+  assert.equal(status, 0);
+  assert.match(stdout, /^settle --timeout=30\ncanaveral: two disks hold the same copy of Canaveral OS\..*\n--force reboot\n$/);
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {

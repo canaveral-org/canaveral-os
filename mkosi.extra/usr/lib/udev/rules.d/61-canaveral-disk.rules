@@ -1,0 +1,5 @@
+# Another disk, such as the USB stick that installed this machine, can hold
+# partitions with the same names. Give only those on the disk that the machine
+# started from a name in /dev/canaveral. systemd's blkid sets this property on
+# the disk with the EFI partition that the boot loader reports.
+ACTION!="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_GPT_AUTO_ROOT_UUID}=="?*", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
