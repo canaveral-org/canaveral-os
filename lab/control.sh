@@ -193,12 +193,26 @@ direct="node --direct 127.0.0.1"
 saved "$machine" operator
 if out=$(run "systemctl is-active canaveral-os-direct.socket"); then die "it listens without the key of an operator"; fi
 echo "ok: a machine without the key of an operator does not listen"
-run "umask 077 && cd /var/lib/canaveral-os && echo $(half "$dir/machine.pem" private) > machine-key && echo 'ed25519 $known lab' > operator-keys && systemctl start canaveral-os-direct.socket" ||
-  die "it does not listen"
+run "umask 077 && cd /var/lib/canaveral-os && echo $(half "$dir/machine.pem" private) > machine-key && : > operator-keys && systemctl start canaveral-os-direct.socket" ||
+  die "cannot save the key of the machine"
+if out=$(run "systemctl is-active canaveral-os-direct.socket"); then die "it listens with an empty list of operators"; fi
+echo "ok: an empty list of operators changes nothing"
+run "echo 'ed25519 $known lab' > /var/lib/canaveral-os/operator-keys" || die "cannot save the key of the operator"
+# From here on the machine does it by itself, as after an installation.
+offset=$(log_size "$node")
+accept "a restart with the key of an operator" node restart "$id" --boot-id "$second"
+booted 1 "$offset"
+sign_in_again
+saved "$machine" operator
+system "the machine reports its new start" '"state":"current"'
+third=$(boot_id)
+[ -n "$third" ] && [ "$third" != "$second" ] || die "the machine did not restart"
+run "systemctl is-active canaveral-os-direct.socket" >/dev/null || die "it does not listen"
+echo "ok: it listens after the start"
 run "systemctl stop canaveral-core.service" || die "canaverald did not stop"
 if cvl "node system $id" >/dev/null; then die "the cluster still answers"; fi
 look "it shows its version" '"version":"1"' $direct system "$machine"
-expect "it is the same start of the machine" "$out" "\"bootId\":\"$second\""
+expect "it is the same start of the machine" "$out" "\"bootId\":\"$third\""
 look "its services show that canaverald is off" '"name":"canaveral-core.service"[^}]*"state":"inactive"' $direct services "$machine"
 look "its log is there" '"from":"kernel"' $direct log "$machine" --lines 500
 refuse "a restart for another start of the machine" changed $direct restart "$machine" --boot-id "$first"
@@ -208,15 +222,17 @@ saved "$machine" stranger
 if out=$(cvl "$direct system $machine 2>&1"); then die "it lets a stranger in: $out"; fi
 expect "it lets no stranger in" "$out" 'no answer from 127.0.0.1:7392 that proves to be this machine'
 saved "$machine" operator
-out=$(run "systemd-run --quiet --wait --pipe --collect --property=DynamicUser=yes --property=Group=canaveral-core --property=InaccessiblePaths=/var/lib/canaveral-core ls /var/lib/canaveral-core 2>&1") && die "its account reads the state of canaverald: $out"
-echo "ok: its account cannot read the state of canaverald"
+# What the running process itself sees, not what its unit asks for.
+out=$(run "pid=\$(systemctl show -P MainPID canaveral-os-direct.service) && [ \"\$pid\" -gt 1 ] && [ -n \"\$(ls -A /var/lib/canaveral-core)\" ] && ls -A /proc/\$pid/root/var/lib/canaveral-core && stat -c 'mode %a' /proc/\$pid/root/var/lib/canaveral-core && grep Seccomp: /proc/\$pid/status && systemctl show -P RestrictAddressFamilies canaveral-os-direct.service" | tr -d '\r' | tr -s '\t\n' '  ')
+[ "$out" = "mode 0 Seccomp: 2 AF_UNIX " ] || die "it sees the state of canaverald or may open network sockets: $out"
+echo "ok: it cannot see the state of canaverald and opens no network sockets"
 accept "canaverald starts again" $direct restart-service "$machine" canaveral-core.service
-system "the cluster is back" "\"bootId\":\"$second\""
+system "the cluster is back" "\"bootId\":\"$third\""
 out=$(run "journalctl -b -o cat -u canaveral-os-direct.service")
 expect "the log names the key that asked" "$out" '"operator":"lab"'
 
 step "12. shut it down"
-accept "the shutdown" node shut-down "$id" --boot-id "$second"
+accept "the shutdown" node shut-down "$id" --boot-id "$third"
 for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
 [ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
 echo "ok: the machine is off"
