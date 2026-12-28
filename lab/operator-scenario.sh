@@ -33,6 +33,20 @@ machines() {
   done
   die "canaveral finds no machine: $(cat "$dir/machines.json")"
 }
+# The file for direct access that the last installation saved fits this machine.
+reachable() {
+  file=$(jq -r '.directAccessFile // empty' "$dir/installed.json")
+  [ -n "$file" ] || die "the operator has no key for the machine"
+  expect "only the operator can read it" "$(stat -c %a "$file") $(jq -r '[.version, .name] | join(" ")' "$file")" '^600 1 node-1$'
+  jq -c '{machineId: .id, machineKey: .machine}' "$file" > "$dir/said"
+  identified "$(jq -r .operator "$file" | node -e '
+    const crypto = require("node:crypto");
+    const der = Buffer.from("302e020100300506032b657004220420" + require("node:fs").readFileSync(0, "utf8").trim(), "hex");
+    const key = crypto.createPublicKey(crypto.createPrivateKey({ key: der, format: "der", type: "pkcs8" }));
+    console.log("ed25519", key.export({ format: "der", type: "spki" }).subarray(12).toString("base64"), "canaveral");')"
+  if grep -q -F -e "$(jq -r .operator "$file")" "$dir/installed.json"; then die "the command shows the key of the operator"; fi
+  [ -z "$(find "$dir/home" -name '*.started' -o -path '*/machines/*.new')" ] || die "an unfinished key is left"
+}
 approval() { jq -r --arg serial "$1" '.items[0].disks[] | select(.id | contains($serial)) | .approval // empty' "$dir/machines.json"; }
 
 step "1. make a medium"
@@ -81,6 +95,8 @@ if grep -a -q -F -e "$secret" "$dir/serial.log" ||
   run "journalctl -b --no-pager | grep -q -F -e '$secret'"; then die "the join code is in a log"; fi
 echo "ok: the join code is gone"
 expect "its data is encrypted" "$(run "cat /run/canaveral-os/encrypted")" '^yes$'
+reachable
+before_key=$(jq -r .operator "$file")
 run "echo 'only this node' > /var/lib/canaveral-marker && sync" || die "cannot write to the data"
 who=$(run "cat /var/lib/canaveral-os/machine-id")
 [ "$other" = "$(digest "$dir/other.raw")" ] || die "the installation changed the other disk"
@@ -155,8 +171,11 @@ saved=$(jq -r .recoveryKeyFile "$dir/installed.json")
 mv "$saved" "$dir/recovery-key.json"
 says_no "keeping encrypted data without its key" 'no recovery key' install "$(approval TARGET)" --keep-data
 off=$(log_size "$node")
-os install "$(approval TARGET)" --keep-data --recovery-key-file "$dir/recovery-key.json" || die "the installation failed"
+os install "$(approval TARGET)" --keep-data --recovery-key-file "$dir/recovery-key.json" > "$dir/installed.json" || die "the installation failed"
+cat "$dir/installed.json"
 booted 1 "$off"
+reachable
+[ "$(jq -r .operator "$file")" != "$before_key" ] || die "the operator got no new key"
 expect "the data is still there" "$(run "cat /var/lib/canaveral-marker")" '^only this node$'
 [ "$(run "cat /var/lib/canaveral-os/machine-id")" = "$who" ] || die "it became another machine"
 out=$(run "for _ in \$(seq 60); do journalctl -b -o cat --no-pager -u canaveral-core.service | grep -q 'contact established' && break; sleep 1; done; journalctl -b -o cat --no-pager -u canaveral-core.service | tail -n 20" 90) || true
