@@ -485,12 +485,16 @@ fn somebody_who_only_waits_cannot_keep_the_operator_out() {
     let lab = Lab::new(Ok(None));
     let waiting: Vec<_> = (0..2 * MOST_STRANGERS).map(|_| TcpStream::connect(lab.address).unwrap()).collect();
     assert_eq!(lab.look().progress.stage, Stage::Waiting);
-    // The operator's own connections do not make room for others.
+    // Once the machine knows the operator, that connection does not make room.
     let mut link = lab.link();
+    let mut ask = || {
+        link.send(&Request::Describe).unwrap();
+        assert!(matches!(link.receive().unwrap(), Some(Reply::Description(_))));
+    };
+    ask();
     let more: Vec<_> = (0..2 * MOST_STRANGERS).map(|_| TcpStream::connect(lab.address).unwrap()).collect();
     assert_eq!(lab.look().progress.stage, Stage::Waiting);
-    link.send(&Request::Describe).unwrap();
-    assert!(matches!(link.receive().unwrap(), Some(Reply::Description(_))));
+    ask();
     drop((waiting, more));
 }
 

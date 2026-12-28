@@ -17,7 +17,7 @@ use std::{
 };
 
 /// Connections of somebody who has not shown the operator's key yet.
-pub(crate) const MOST_STRANGERS: usize = 32;
+pub(crate) const MOST_STRANGERS: usize = 64;
 /// The operator's CLI needs a fraction of a second.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How often a waiting CLI hears that the machine is still there.
