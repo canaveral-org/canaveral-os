@@ -1210,7 +1210,7 @@ test('the A/B trial stages one stripped release daemon in all three images and k
     'mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf']) {
     write('os source/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
   }
-  for (const name of ['setup/repart.d', 'setup/encrypted.d']) mkdirSync(join(os, name), { recursive: true });
+  for (const name of ['setup/repart.d', 'setup/encrypted.d', 'connection']) mkdirSync(join(os, name), { recursive: true });
   write('core source/Cargo.lock');
   const unit = write('core source/src/apps/daemon/install/fixtures/canaveral-core.service',
     '[Service]\nUser=canaveral-core\n');

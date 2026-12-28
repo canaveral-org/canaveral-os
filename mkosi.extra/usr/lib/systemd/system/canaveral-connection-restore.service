@@ -1,0 +1,17 @@
+[Unit]
+Description=Use the connection that was set up on the screen
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/canaveral-os
+After=systemd-tmpfiles-setup.service
+Before=systemd-networkd.service network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0022
+ExecStart=/usr/lib/canaveral-os/canaveral-connection restore
+
+[Install]
+WantedBy=systemd-networkd.service

@@ -26,7 +26,7 @@ const rules = [
   [/^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/ld\.so\.conf\.d\//, 'start', 'Release name and library locations'],
   [/^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu)?\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/, 'start', 'Dynamic loader, and the unwinder that the C library loads by name'],
   [/^\/etc\/(?:passwd|group|shadow|gshadow|nsswitch\.conf|host\.conf|machine-id|fstab|mtab)$/, 'start', 'System accounts, name lookups and mounts'],
-  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-core|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
+  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-(?:connection|core)|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
   [/^\/usr\/lib\/sysctl\.d\//, 'start', 'Kernel settings'],
 
   [/^\/usr\/bin\/systemd-repart$|^\/usr\/lib\/repart\.d\/30-var\.conf$/, 'start', 'Give the state partition the rest of the disk'],
@@ -49,7 +49,7 @@ const rules = [
   [program('sha256sum', 'cut', 'mkdir', 'rm'), 'start', 'Check the driver packs'],
   [program('udevadm', 'kmod', 'modprobe', 'lsmod'), 'start', 'Find hardware and load its drivers'],
   [/^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//, 'start', 'Driver settings'],
-  [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|input-id|persistent-storage|serial|infiniband)|61-canaveral-disk|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, find the power button, and load drivers'],
+  [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|input-id|persistent-storage|serial|infiniband)|61-canaveral-disk|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|82-canaveral-wifi|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, find the power button, and load drivers'],
   [/^\/usr\/lib\/modules\/[^/]+\/modules\.(?:builtin(?:\.bin|\.modinfo|\.alias\.bin)?|dep(?:\.bin)?|alias(?:\.bin)?|symbols\.bin|softdep|devname|order)$/, 'start', 'Driver index, also for the driver packs'],
   // Which drivers and firmware may stay is decided in drivers.mjs.
   [/^\/usr\/lib\/modules\/[^/]+\/kernel\/.+\.ko(?:\.xz)?$/, 'start', 'Core drivers'],
@@ -69,14 +69,14 @@ const rules = [
   // Network.
   [service('systemd-networkd', 'systemd-networkd-wait-online', 'systemd-network-generator'), 'network', 'Network setup'],
   [program('networkctl'), 'network', 'Network setup'],
-  [/^\/usr\/lib\/systemd\/network\/(?:80-canaveral-dhcp\.network|(?:73-usb-net-by-mac|99-default)\.link)$/, 'network', 'Automatic addresses and stable port names'],
+  [/^\/usr\/lib\/systemd\/network\/(?:80-canaveral-(?:dhcp|wifi)\.network|(?:73-usb-net-by-mac|99-default)\.link)$/, 'network', 'Automatic addresses and stable port names'],
 
   [service('systemd-timesyncd', 'systemd-time-wait-sync'), 'network', 'Set the clock, which certificates and signed updates depend on'],
   [program('timeout'), 'network', 'Wait for the right time no longer than necessary'],
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
-  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, joins a cluster, installs updates, and decides whether a new release works and which driver packs load'],
+  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, sets up its connection, joins a cluster, installs updates, and decides whether a new release works and which driver packs load'],
   [service('systemd-resolved'), 'run', 'DNS servers of the network'],
   [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
   [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
@@ -118,6 +118,7 @@ export const coreFiles = (root, entries) => select(root, entries, rules, path =>
 // Programs that only a machine with that pack needs, by the name that others
 // call them. The pack `setup` is the installer, which only the install medium has.
 export const packPrograms = {
+  wifi: { wpa_supplicant: 'wpa_supplicant' },
   setup: { 'mkfs.ext4': 'mke2fs', 'mkfs.vfat': 'mkfs.fat', 'systemd-cryptenroll': 'systemd-cryptenroll' },
 };
 

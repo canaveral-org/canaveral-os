@@ -20,7 +20,7 @@ provision() {
       systemd-container curl jq nodejs zstd build-essential cargo ca-certificates \
       file wget cpio unzip bc git patch perl gawk libssl-dev \
       sbsigntool openssl gpg gpg-agent libcryptsetup12 \
-      swtpm cryptsetup-bin iproute2 udhcpd \
+      swtpm cryptsetup-bin hostapd iw iproute2 udhcpd \
       python3 python3-pyelftools qemu-user-binfmt qemu-system-x86 ovmf >/dev/null
     usermod -aG kvm "$SUDO_USER"'
   # Restart if the kvm group does not apply to the lab user's sessions yet.

@@ -4,3 +4,4 @@ mkosi.output/
 mkosi.cache/
 mkosi.tools/
 setup/target/
+connection/target/

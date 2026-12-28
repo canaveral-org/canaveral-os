@@ -1,0 +1,39 @@
+[Unit]
+Description=Change the connection of this machine for its screen
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/canaveral-os/canaveral-connection answer
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=canaveral-os
+# systemd-networkd is not root and has to read its file. The program itself
+# hides the files with a password.
+UMask=0022
+# The files of systemd-networkd and wpa_supplicant, and the saved settings.
+ProtectSystem=strict
+ReadWritePaths=/run
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Only links. One of them tells that this is an install medium.
+BindReadOnlyPaths=-/dev/canaveral
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=64M
+TasksMax=8

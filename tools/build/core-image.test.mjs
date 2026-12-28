@@ -88,24 +88,26 @@ test('keeps listed programs with their libraries and nothing else', t => {
   assert.deepEqual([...coreFiles(root, entries()).keys()].sort(), [...kept.keys()].sort());
 });
 
-test('the installer gets its programs, and only libraries that the core image lacks', t => {
+test('the pack for Wi-Fi gets its program, and only libraries that the core image lacks', t => {
   const { root, write, link, entries } = tree(t);
   write('/usr/bin/systemctl', elf(['libc.so.6']), 0o755);
-  write('/usr/sbin/mke2fs', elf(['libc.so.6', 'libext2fs.so.2']), 0o755);
+  write('/usr/sbin/wpa_supplicant', elf(['libc.so.6', 'libnl-3.so.200']), 0o755);
   write('/usr/sbin/wpa_cli', elf(['libreadline.so.8']), 0o755);
-  link(`${libraries}/libext2fs.so.2`, 'libext2fs.so.2.4');
-  for (const name of ['libc.so.6', 'libext2fs.so.2.4', 'libreadline.so.8']) write(`${libraries}/${name}`, elf());
+  link(`${libraries}/libnl-3.so.200`, 'libnl-3.so.200.26.0');
+  for (const name of ['libc.so.6', 'libnl-3.so.200.26.0', 'libreadline.so.8']) write(`${libraries}/${name}`, elf());
+  assert.deepEqual([...packFiles(root, entries(), 'wifi')].sort(), [
+    [`${libraries}/libnl-3.so.200`, '/usr/lib/canaveral-wifi/lib/libnl-3.so.200'],
+    [`${libraries}/libnl-3.so.200.26.0`, '/usr/lib/canaveral-wifi/lib/libnl-3.so.200.26.0'],
+    ['/usr/sbin/wpa_supplicant', '/usr/lib/canaveral-wifi/wpa_supplicant'],
+  ]);
   assert.equal(packFiles(root, entries(), 'network').size, 0);
-  assert.throws(() => packFiles(root, entries(), 'setup'), /The system has no mkfs\.fat for the pack setup/);
-  write('/usr/sbin/mkfs.fat', elf(['libc.so.6']), 0o755);
+  assert.throws(() => packFiles(root, entries(), 'setup'), /The system has no mke2fs for the pack setup/);
+  // One that the core image has too still gets its own name in the pack.
+  for (const name of ['mke2fs', 'mkfs.fat']) write(`/usr/sbin/${name}`, elf(['libc.so.6']), 0o755);
   write('/usr/bin/systemd-cryptenroll', elf(['libc.so.6']), 0o755);
-  assert.deepEqual([...packFiles(root, entries(), 'setup')].sort(), [
-    ['/usr/bin/systemd-cryptenroll', '/usr/lib/canaveral-setup/systemd-cryptenroll'],
-    [`${libraries}/libext2fs.so.2`, '/usr/lib/canaveral-setup/lib/libext2fs.so.2'],
-    [`${libraries}/libext2fs.so.2.4`, '/usr/lib/canaveral-setup/lib/libext2fs.so.2.4'],
-    ['/usr/sbin/mke2fs', '/usr/lib/canaveral-setup/mkfs.ext4'],
-    ['/usr/sbin/mkfs.fat', '/usr/lib/canaveral-setup/mkfs.vfat'],
-  ].sort());
+  assert.deepEqual([...packFiles(root, entries(), 'setup').values()].sort(),
+    ['mkfs.ext4', 'mkfs.vfat', 'systemd-cryptenroll'].map(name => `/usr/lib/canaveral-setup/${name}`));
+  assert.ok(![...coreFiles(root, entries()).keys()].some(path => /wpa|libnl/.test(path)));
 });
 
 test('refuses a program without its library or interpreter', t => {
