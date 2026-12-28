@@ -127,4 +127,10 @@ run "systemctl --no-pager -l status systemd-sysext" >/dev/null || true
 printf '%s\n' "$run_out" | grep -a -q "canaveral-wifi_9" || die "systemd-sysext does not name the damaged pack"
 echo "ok: a release that already worked stays up"
 
+step "7. press the power button"
+off=$(log_size "$node")
+node_power_button "$node"
+node_wait "$node" "reboot: Power down" "$off" 180 || die "the power button does not turn the machine off"
+echo "ok: the power button turns the machine off"
+
 step "PASS"
