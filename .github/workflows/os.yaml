@@ -30,6 +30,29 @@ jobs:
         id: scope
         run: sh tools/ci/image-scope.sh HEAD^1 >> "$GITHUB_OUTPUT"
 
+  # The installer, with the compiler of the image.
+  rust:
+    needs: source
+    if: needs.source.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools from the snapshot of the image
+        run: |
+          sh tools/ci/use-snapshot.sh
+          apt-get install -y -qq --no-install-recommends ca-certificates cargo rustfmt rust-clippy gcc libc6-dev >/dev/null
+      - name: Check the format, the lint and the tests
+        working-directory: setup
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
   image:
     needs: source
     if: needs.source.outputs.image == 'true'
@@ -61,12 +84,7 @@ jobs:
           persist-credentials: false
       - name: Install the build tools from the snapshot of the image
         run: |
-          rm /etc/apt/sources.list.d/*
-          # The container has no certificate authorities yet. apt checks the
-          # signatures of the archives either way.
-          sed 's/https:/http:/' mkosi.sandbox/etc/apt/sources.list.d/mkosi.sources > /etc/apt/sources.list.d/snapshot.sources
-          echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/90-snapshot
-          apt-get update -qq
+          sh tools/ci/use-snapshot.sh
           apt-get install -y -qq --no-install-recommends \
             ca-certificates mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
             dosfstools fdisk mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
@@ -99,7 +117,7 @@ jobs:
 
   # The required check. It fails when an image was needed and did not pass.
   os-ci:
-    needs: [source, image]
+    needs: [source, rust, image]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -107,8 +125,9 @@ jobs:
       - env:
           SOURCE: ${{ needs.source.result }}
           NEEDED: ${{ needs.source.outputs.image }}
+          RUST: ${{ needs.rust.result }}
           IMAGE: ${{ needs.image.result }}
         run: |
-          echo "source: $SOURCE, image needed: $NEEDED, image: $IMAGE"
+          echo "source: $SOURCE, image needed: $NEEDED, Rust: $RUST, image: $IMAGE"
           [ "$SOURCE" = success ]
-          case $NEEDED:$IMAGE in true:success|false:skipped) ;; *) exit 1 ;; esac
+          case $NEEDED:$RUST:$IMAGE in true:success:success|false:skipped:skipped) ;; *) exit 1 ;; esac
