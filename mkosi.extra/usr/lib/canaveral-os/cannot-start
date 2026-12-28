@@ -1,0 +1,14 @@
+#!/bin/sh
+# Shows the lines that it gets, or which services failed, and restarts the
+# machine after a minute. Nobody can log in to repair anything here. A new
+# release has a few tries, and then the one before it starts.
+set -u
+[ $# -gt 0 ] || set -- 'canaveral: this machine cannot start, because this failed:' \
+  "$(systemctl --failed --no-legend --plain --full | sed 's/ .*//; s/^/  /')"
+# The console may be a serial port that nobody watches, so use the screen too.
+for screen in /dev/console /dev/tty0; do
+  printf '%s\n' '' "$@" '  It tries again in a minute.' >"$screen"
+done 2>/dev/null
+sleep 60
+systemctl --force reboot
+exit 1

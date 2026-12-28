@@ -1,5 +1,6 @@
 // Fails when the finished image holds a file, driver or program that nobody
-// gave a reason, or a driver that is not where the rules put it.
+// gave a reason, a driver that is not where the rules put it, or a way to log
+// in. Only an image for the lab may have its root console, with --lab.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,8 +10,10 @@ import { planDrivers } from '../tools/build/debian-os/drivers.mjs';
 import { measureCore } from '../tools/build/debian-os/image.mjs';
 import { listInitrdPaths } from '../tools/build/debian-os/initrd.mjs';
 import { rootEntries } from '../tools/build/debian-os/inventory.mjs';
+import { logins } from '../tools/build/debian-os/logins.mjs';
 
-const [slot, boot] = process.argv.slice(2);
+const lab = process.argv[2] === '--lab';
+const [slot, boot] = process.argv.slice(lab ? 3 : 2);
 const work = mkdtempSync(join(tmpdir(), 'core-files-'));
 try {
   const root = join(work, 'root');
@@ -22,10 +25,11 @@ try {
   const tree = `/usr/lib/modules/${release}/`;
   const modules = entries.filter(({ path }) => path.startsWith(`${tree}kernel/`) && /\.ko(?:\.xz)?$/.test(path))
     .map(({ path }) => path.slice(tree.length));
-  let early;
-  measureCore(slot, boot, initrd => { early = listInitrdPaths(initrd); });
-  const kept = coreFiles(root, entries);
+  let early, commandLine;
+  measureCore(slot, boot, initrd => { early = listInitrdPaths(initrd); }, line => { commandLine = line; });
+  const kept = coreFiles(root, entries, { lab });
   const problems = [
+    ...lab ? [] : logins(root, entries, commandLine),
     ...entries.filter(({ path, type }) => type !== 'directory' && !kept.has(path)).map(({ path }) => `No reason to ship: ${path}`),
     ...modules.filter(module => !plan.core.has(module)).map(module => `Not a core driver: ${module}`),
     ...[...plan.core].filter(module => !modules.includes(module)).map(module => `Missing core driver: ${module}`),

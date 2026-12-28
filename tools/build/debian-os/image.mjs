@@ -51,7 +51,7 @@ export function measureErofs(path) {
 
 const architectures = new Map([[0xaa64, 'arm64'], [0x8664, 'amd64']]);
 
-export function measureUki(path, copyInitrd) {
+export function measureUki(path, copyInitrd, copyCommandLine) {
   return readArtifact(path, (bytes, read) => {
     const dos = read(0, 64);
     const peOffset = dos.readUInt32LE(60);
@@ -68,7 +68,7 @@ export function measureUki(path, copyInitrd) {
     const sections = new Map();
     for (let offset = 0; offset < table.length; offset += 40) {
       const name = table.toString('ascii', offset, offset + 8).replace(/\0.*$/, '');
-      if (name !== '.linux' && name !== '.initrd') continue;
+      if (!['.linux', '.initrd', '.cmdline'].includes(name)) continue;
       const size = table.readUInt32LE(offset + 8);
       const rawSize = table.readUInt32LE(offset + 16);
       const start = table.readUInt32LE(offset + 20);
@@ -84,14 +84,16 @@ export function measureUki(path, copyInitrd) {
       throw new Error(`Overlapping UKI kernel and initrd: ${path}`);
     }
     if (copyInitrd) copyInitrd(read(initrd.start, initrd.size));
+    const line = sections.get('.cmdline');
+    if (copyCommandLine) copyCommandLine(line ? read(line.start, line.size).toString().replace(/[\0\n]+$/, '') : '');
     return { architecture, bytes, kernelBytes: kernel.size, initrdBytes: initrd.size };
   });
 }
 
 // A size check only needs the headers. Full inventory also reads the initrd.
-export function measureCore(rootImage, ukiPath, copyInitrd) {
+export function measureCore(rootImage, ukiPath, copyInitrd, copyCommandLine) {
   const root = measureErofs(rootImage);
-  const uki = measureUki(ukiPath, copyInitrd);
+  const uki = measureUki(ukiPath, copyInitrd, copyCommandLine);
   return { architecture: uki.architecture, root, uki, coreBytes: root.filesystemBytes + uki.bytes };
 }
 
