@@ -50,6 +50,9 @@ step "2. go on without a time server"
 run "for _ in \$(seq 170); do systemctl -q is-active time-sync.target && break; sleep 1; done; systemctl is-active time-sync.target" 200 >/dev/null ||
   die "services that wait for the right time wait forever"
 echo "ok: services that wait for the right time start anyway"
+# 124 when the limit ended the wait, and 0 when a public server did answer.
+out=$(run "u=systemd-time-wait-sync.service; echo \$(systemctl is-active \$u) \$(systemctl show -P ExecMainStatus \$u)")
+expect "the wait did not fail, but ended with $out" "$out" '^active \(124\|0\)$'
 
 step "3. set the clock from the network"
 # QEMU's network does not name a time server, as many routers do.
