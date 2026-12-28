@@ -23,8 +23,10 @@ node_start "$node" -drive "if=none,id=tools,format=raw,readonly=on,file=$dir/too
 booted 1 0
 sign_in='umask 077 && mkdir -p /run/tools /run/operator && export HOME=/run/operator && { [ -x /run/tools/canaveral ] || mount -t erofs -o ro /dev/vda /run/tools; }'
 run "$sign_in" || die "cannot mount the operator's programs"
-run "umask 077 && echo a-password-for-this-lab-only > /run/operator/password && systemd-run --quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald setup-credential --system > /run/operator/credential && /run/tools/canaveral setup --credential-file /run/operator/credential --password-file /run/operator/password --display-name Operator --recovery-key-file /run/operator/recovery > /run/operator/setup 2>&1" ||
-  die "cannot sign in"
+in_operator() { out=$(run "umask 077 && cd /run/operator && $1") || die "cannot sign in: $out"; }
+in_operator "echo a-password-for-this-lab-only > password && systemd-run --quiet --wait --pipe --collect --uid=canaveral-core /usr/lib/canaveral-core/canaverald --output json setup-credential --system | sed -n 's/.*\"setupCredential\": *\"\([^\"]*\)\".*/\1/p' > credential && [ -s credential ]"
+in_operator "/run/tools/canaveral --output json setup --credential-file credential --password-file password --display-name Operator --recovery-key-file recovery > account"
+in_operator "/run/tools/canaveral --output json login \$(grep -o '\"id\": *\"[0-9a-f-]*\"' account | head -n 1 | cut -d '\"' -f 4) --password-file password > session"
 # The sign-in outlives the restart, and is of no use outside this lab.
 run "cp -R /run/operator /var/lib/operator" >/dev/null || die "cannot keep the sign-in"
 cvl() { run "HOME=/run/operator /run/tools/canaveral --output json $*"; }
