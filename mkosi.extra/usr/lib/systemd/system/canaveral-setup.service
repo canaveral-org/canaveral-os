@@ -1,0 +1,17 @@
+[Unit]
+Description=Install Canaveral OS on this machine, when its operator says so
+# Only the install medium has this program, in a system extension.
+ConditionPathExists=/usr/lib/canaveral-setup/canaveral-setup
+After=systemd-sysext.service canaveral-driver-packs.service systemd-networkd.service
+
+[Service]
+ExecStart=/usr/lib/canaveral-setup/canaveral-setup
+Environment=PATH=/usr/lib/canaveral-setup:/usr/bin:/usr/sbin
+Environment=LD_LIBRARY_PATH=/usr/lib/canaveral-setup/lib
+Environment=MKE2FS_CONFIG=/usr/lib/canaveral-setup/mke2fs.conf
+StandardOutput=journal+console
+StandardError=journal+console
+Restart=on-abnormal
+
+[Install]
+WantedBy=multi-user.target

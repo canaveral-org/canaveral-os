@@ -4,6 +4,8 @@
 # the disk with the EFI partition that the boot loader reports.
 ACTION=="remove", GOTO="canaveral_disk_end"
 SUBSYSTEM!="block", GOTO="canaveral_disk_end"
+# The encrypted data, after canaveral-state.service opened the partition below.
+ENV{DM_NAME}=="canaveral-state", SYMLINK+="canaveral/state"
 ENV{DEVTYPE}!="partition", GOTO="canaveral_disk_end"
 ENV{ID_PART_ENTRY_NAME}=="", GOTO="canaveral_disk_end"
 
@@ -11,11 +13,14 @@ ENV{ID_PART_ENTRY_NAME}=="", GOTO="canaveral_disk_end"
 # same copy and the other one is built in.
 IMPORT{cmdline}="canaveral.disk"
 ENV{canaveral.disk}=="usb", SUBSYSTEMS=="usb", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
-ENV{canaveral.disk}=="usb", GOTO="canaveral_disk_end"
+ENV{canaveral.disk}=="usb", GOTO="canaveral_disk_state"
 
 ENV{ID_PART_GPT_AUTO_ROOT_UUID}=="?*", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
 # Some firmware hides its variables from a running system. The names have to do
 # then, and one-disk stops the machine when they fit two disks.
 TEST!="/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
+
+LABEL="canaveral_disk_state"
+SYMLINK=="canaveral/canaveral-var", ENV{ID_FS_TYPE}!="crypto_LUKS", SYMLINK+="canaveral/state"
 
 LABEL="canaveral_disk_end"

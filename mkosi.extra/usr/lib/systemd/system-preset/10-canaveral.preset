@@ -5,8 +5,11 @@ enable canaveral-os-update.timer
 enable canaveral-os-update-status.service
 enable canaveral-root-device.service
 enable systemd-sysext.service
+# On the install medium.
+enable canaveral-setup.service
 # In images that ship canaverald.
 enable canaveral-core.service
+enable canaveral-join.service
 enable systemd-resolved.service
 enable systemd-networkd.service
 enable systemd-networkd-wait-online.service

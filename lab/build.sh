@@ -46,6 +46,26 @@ if [ "$measure" = 1 ]; then
     exit 2
   fi
 fi
+# A cross-build can otherwise put the builder's ARM programs on an x86 disk.
+is_x86() {
+  (cd "$src" && node --input-type=module -e '
+    import { isTargetElf } from "./tools/build/debian-os/update-libraries.mjs";
+    if (!isTargetElf(process.argv[1], 62)) process.exit(1); // EM_X86_64
+  ' "$1")
+}
+# The programs of this repository, without libraries of their own. Naming the
+# target keeps that away from what cargo itself runs on the builder.
+rust=$(uname -m | sed 's/^arm64$/aarch64/')-unknown-linux-gnu
+compile() {
+  RUSTFLAGS='-C target-feature=+crt-static' cargo build --quiet --release --locked --target "$rust" \
+    --manifest-path "$src/$1/Cargo.toml" --target-dir "$work/$1"
+}
+setup=${CANAVERAL_OS_SETUP:-$work/setup/$rust/release/canaveral-setup}
+[ -n "${CANAVERAL_OS_SETUP:-}" ] || compile setup
+if [ "$target" = x86-64 ] && ! is_x86 "$setup"; then
+  echo "Set CANAVERAL_OS_SETUP to a canaveral-setup for x86-64" >&2
+  exit 2
+fi
 daemon=${CANAVERAL_OS_DAEMON:-}
 if [ -n "$daemon" ]; then
   core=${CANAVERAL_CORE_SRC:-/core}
@@ -72,6 +92,11 @@ install -m 0755 "$src/lab/capture-inventory.sh" "$work/tree/mkosi.postinst.d/60-
 mkdir -p "$work/tree/mkosi.finalize.d"
 install -m 0755 "$src/lab/split-core.sh" "$work/tree/mkosi.finalize.d/45-split-core"
 install -m 0755 "$src/lab/omit-root-kernel.sh" "$work/tree/mkosi.finalize.d/50-omit-kernel"
+licenses() { node "$src/tools/build/rust-licenses.mjs" "$src/$1" "$rust"; }
+mkdir -p "$work/tree/mkosi.setup"
+install -m 0755 "$setup" "$work/tree/mkosi.setup/canaveral-setup"
+licenses setup > "$work/tree/mkosi.setup/canaveral-setup.licenses"
+cp -R "$src/setup/repart.d" "$src/setup/encrypted.d" "$work/tree/mkosi.setup/"
 # The lab signs with keys of its own, which only this work directory knows.
 [ -e "$keys" ] || sh "$src/tools/signing/make-keys.sh" make "$keys"
 set -- --extra-tree="$keys/image"
@@ -96,15 +121,9 @@ if [ -n "$daemon" ]; then
   printf '%s\n' '[Unit]' 'After=systemd-tmpfiles-setup.service' \
     > "$units/systemd-resolved.service.d/10-canaveral.conf"
   install -m 0755 "$daemon" "$tree/usr/lib/canaveral-core/canaverald"
-  # A cross-build can otherwise put the builder's ARM daemon on an x86 disk.
-  if [ "$target" = x86-64 ]; then
-    (cd "$src" && node --input-type=module -e '
-      import { isTargetElf } from "./tools/build/debian-os/update-libraries.mjs";
-      if (!isTargetElf(process.argv[1], 62)) process.exit(1); // EM_X86_64
-    ' "$tree/usr/lib/canaveral-core/canaverald") || {
-      echo "The x86-64 trial needs an x86-64 canaverald" >&2
-      exit 2
-    }
+  if [ "$target" = x86-64 ] && ! is_x86 "$tree/usr/lib/canaveral-core/canaverald"; then
+    echo "The x86-64 trial needs an x86-64 canaverald" >&2
+    exit 2
   fi
   install -m 0644 "$unit" "$units/canaveral-core.service"
   install -m 0644 "$src/mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf" \

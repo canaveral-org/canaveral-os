@@ -30,7 +30,11 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 # / lies on a device that checks the slot. The kernel lists the partitions below it.
 root=/sys/dev/block/$(findmnt -rn -o MAJ:MIN /)
 grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
-[ "$(findmnt -n -o PARTLABEL /var)" = "canaveral-var" ] || fail "/var is not the state partition"
+[ "$(findmnt -rn -o SOURCE /var)" -ef /dev/canaveral/state ] || fail "/var is not the state partition"
+warning=
+warn() { warning=${warning:+$warning, and }$1; say "warning: $1$2"; }
+[ -e /usr/lib/canaveral-setup/canaveral-setup ] || [ "$(cat /run/canaveral-os/encrypted)" = yes ] ||
+  warn "the data of this machine is not encrypted" ""
 # The lab builds a release that has to fail.
 # shellcheck source=/dev/null
 if [ -e /usr/lib/canaveral-os/break-health ]; then . /usr/lib/canaveral-os/break-health; fail "release $IMAGE_VERSION was built to fail its probe"; fi
@@ -41,14 +45,12 @@ cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the sy
 # A machine keeps the driver packs it was installed with. A new release that
 # cannot use them may lack its network, so it falls back. A release that already
 # worked has nothing to fall back to and stays up.
-warning=
 for name in network storage wifi; do
   for pack in /var/lib/canaveral-os/driver-packs/canaveral-"$name"_*.raw; do
     [ -e "$pack" ] || continue
     [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
     if on_trial; then fail "driver pack $name is not active"; fi
-    warning="driver pack $name is not active"
-    say "warning: $warning, see systemctl status systemd-sysext"
+    warn "driver pack $name is not active" ", see systemctl status systemd-sysext"
     break
   done
 done
@@ -69,8 +71,16 @@ core_healthy() {
   fi
 }
 
+# The install medium holds canaverald for the machines it installs.
+[ ! -e /usr/lib/canaveral-setup/canaveral-setup ] || CANAVERAL_HEALTH_CORE=0
+
 # An image that ships canaverald sets CANAVERAL_HEALTH_CORE=1 in a drop-in.
 detail=
+# A machine that waits for its cluster or for a network has no role yet.
+if [ -e /var/lib/canaveral-os/join/code ]; then
+  CANAVERAL_HEALTH_CORE=0
+  detail=', which has not joined its cluster yet'
+fi
 if [ "${CANAVERAL_HEALTH_CORE:-0}" = 1 ]; then
   core_ok=
   for _ in $(seq 60); do

@@ -61,18 +61,22 @@ const rules = [
   [program('chroot'), 'start', 'Tries the system before early boot hands over to it'],
   [/^\/usr\/lib\/udev\/rules\.d\/(?:55-dm|60-persistent-storage-dm|95-dm-notify)\.rules$/, 'start', 'Names of checked partitions'],
 
+  // The encrypted data.
+  [program('systemd-cryptsetup'), 'start', 'Unlock the data of the machine'],
+  [service('systemd-pcrextend', 'system-generators/systemd-tpm2-generator'), 'start', 'Wait for the security chip, and close it when the data is unlocked'],
+  [/^\/usr\/lib\/[a-z0-9_]+-linux-gnu\/libtss2-(?:esys|mu|rc|tcti-device)\.so\.\d+$/, 'start', 'Talk to the security chip. systemd loads these by name'],
+
   // Network.
   [service('systemd-networkd', 'systemd-networkd-wait-online', 'systemd-network-generator'), 'network', 'Network setup'],
   [program('networkctl'), 'network', 'Network setup'],
   [/^\/usr\/lib\/systemd\/network\/(?:80-canaveral-dhcp\.network|(?:73-usb-net-by-mac|99-default)\.link)$/, 'network', 'Automatic addresses and stable port names'],
 
   [service('systemd-timesyncd', 'systemd-time-wait-sync'), 'network', 'Set the clock, which certificates and signed updates depend on'],
-  [/^\/usr\/lib\/systemd\/ntp-units\.d\/80-systemd-timesync\.list$/, 'network', 'Set the clock'],
   [program('timeout'), 'network', 'Wait for the right time no longer than necessary'],
 
   // Canaveral.
   [/^\/(?:usr\/lib|etc)\/canaveral-core\//, 'run', 'The Canaveral daemon and its settings'],
-  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, installs updates, and decides whether a new release works and which driver packs load'],
+  [/^\/usr\/lib\/canaveral-os\//, 'update', 'Finds the disk of this system, joins a cluster, installs updates, and decides whether a new release works and which driver packs load'],
   [service('systemd-resolved'), 'run', 'DNS servers of the network'],
   [/^\/etc\/resolv\.conf$|^\/usr\/lib\/systemd\/resolved\.conf\.d\//, 'run', 'DNS servers of the network'],
   [/^\/etc\/ssl\/certs\/ca-certificates\.crt$/, 'run', 'Certificate authorities for registries and updates'],
@@ -101,14 +105,39 @@ const rules = [
 const unusedServices = /^\/(?:usr\/lib|etc)\/systemd\/system\/(?:[^/]+\.(?:wants|requires)\/)?(?:systemd-(?:journal-catalog-update|pcr[a-z-]*|tpm2-[a-z-]+|confext|hibernate[a-z-]*|suspend[a-z-]*|hybrid-sleep|ask-password-[a-z]+|initctl|journald-varlink)|getty@|console-getty|container-getty@|user(?:-runtime-dir)?@|capsule@|debug-shell|rc-local|initrd-[a-z-]+)[^/]*(?:\/|$)/;
 
 const unitFile = /^\/(?:usr\/lib|etc)\/systemd\/system\//;
-// The lab overrides the program of this one.
-const labConsole = /\/serial-getty@\.service$/;
+// The lab overrides the program of the first one. The program of the second one
+// is in the system extension that only the install medium has.
+const elsewhere = /\/(?:serial-getty@|canaveral-setup)\.service$/;
 const outside = /^\/(?:dev|proc|run|sys|var)(?:\/|$)/;
 
 const merged = path => path.replace(/^\/(bin|sbin|lib|lib64)\//, '/usr/$1/');
 
 // Returns a map from each kept path to { need, reason }.
 export const coreFiles = (root, entries) => select(root, entries, rules, path => !unusedServices.test(path));
+
+// Programs that only a machine with that pack needs, by the name that others
+// call them. The pack `setup` is the installer, which only the install medium has.
+export const packPrograms = {
+  setup: { 'mkfs.ext4': 'mke2fs', 'mkfs.vfat': 'mkfs.fat', 'systemd-cryptenroll': 'systemd-cryptenroll' },
+};
+
+// The programs of a pack with the libraries that the core image does not have:
+// from each path in the staged system to its place in the pack.
+export function packFiles(root, entries, name) {
+  const programs = Object.entries(packPrograms[name] ?? {});
+  if (!programs.length) return new Map();
+  const core = coreFiles(root, entries);
+  const found = select(root, entries, [[program(...programs.map(([, file]) => file)), 'run', 'Used by this pack']], () => true);
+  const places = new Map();
+  for (const path of found.keys()) {
+    const own = programs.find(([, file]) => program(file).test(path))?.[0];
+    if (own || !core.has(path)) places.set(path, `/usr/lib/canaveral-${name}/${own ?? `lib/${posix.basename(path)}`}`);
+  }
+  for (const [, file] of programs) {
+    if (![...places.keys()].some(path => program(file).test(path))) throw new Error(`The system has no ${file} for the pack ${name}`);
+  }
+  return places;
+}
 
 function select(root, entries, rules, wanted) {
   const files = new Map(entries.filter(({ type }) => type !== 'directory').map(entry => [entry.path, entry]));
@@ -158,7 +187,7 @@ function select(root, entries, rules, wanted) {
   const present = name => (name.startsWith('/') ? [merged(name)] : [`/usr/bin/${name}`, `/usr/sbin/${name}`])
     .some(path => kept.has(path) || kept.has(path.replace('/usr/sbin/', '/usr/bin/')));
   for (const path of [...kept.keys()]) {
-    if (unitFile.test(path) && files.get(path).type === 'file' && !labConsole.test(path) &&
+    if (unitFile.test(path) && files.get(path).type === 'file' && !elsewhere.test(path) &&
         !programs(path).every(present)) kept.delete(path);
   }
   const units = '/usr/lib/systemd/system/';

@@ -1,0 +1,27 @@
+[Unit]
+Description=Join the cluster that the operator chose during the installation
+ConditionPathExists=/var/lib/canaveral-os/join/code
+Wants=network-online.target
+After=network-online.target
+# The cluster may be away for hours.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=canaveral-core
+StateDirectory=canaveral-core
+StateDirectoryMode=0700
+UMask=0077
+# Only root can read these files, so systemd hands them over.
+StandardInput=file:/var/lib/canaveral-os/join/code
+StandardOutput=journal
+LoadCredential=name:/var/lib/canaveral-os/join/name
+ExecStart=/usr/lib/canaveral-os/join
+# One command: every command gets the code as its input, so it must still exist.
+ExecStartPost=+/bin/sh -c 'rm -rf /var/lib/canaveral-os/join && exec systemctl start --no-block canaveral-core.service'
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

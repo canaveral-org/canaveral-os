@@ -1,4 +1,6 @@
-/dev/canaveral/canaveral-var /var ext4 defaults,nosuid,nodev,x-systemd.growfs 0 2
+# canaveral-state.service gives this name to the partition, or to what is in it
+# when it is encrypted.
+/dev/canaveral/state /var ext4 defaults,nosuid,nodev,x-systemd.growfs,x-systemd.requires=canaveral-state.service 0 2
 # systemd loads each system extension in this folder, also one that nobody signed.
 # Keep it empty. check-driver-packs offers the driver packs of this release.
 tmpfs /var/lib/extensions tmpfs ro,nosuid,nodev,noexec,size=4k,nofail 0 0

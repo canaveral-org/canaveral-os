@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { coreFiles, earlyFiles } from './core-files.mjs';
+import { coreFiles, earlyFiles, packFiles } from './core-files.mjs';
 import { planDrivers } from './drivers.mjs';
 import { selectFirmware } from './firmware.mjs';
 import { rootEntries } from './inventory.mjs';
@@ -68,12 +68,21 @@ run('depmod', '-b', root, release);
 const report = { version, release, excludedDrivers: plan.excluded, packs: {} };
 const digests = [];
 const coreFirmware = selectFirmware(root, entries, release, plan.core);
-for (const [name, modules] of plan.packs) {
+// The installer has no drivers. The build puts the parts from this repository here.
+const installer = join(process.env.SRCDIR, 'mkosi.setup');
+const packs = [...plan.packs, ...existsSync(installer) ? [['setup', new Set()]] : []];
+for (const [name, modules] of packs) {
   const pack = join(work, name);
   const firmware = selectFirmware(root, entries, release, modules);
   const files = firmware.files.filter(path => !coreFirmware.files.includes(path));
   for (const module of modules) copy(tree + module, pack);
-  for (const path of [...files, ...notices(files)]) copy(path, pack, firmware.copies.get(path));
+  const programs = packFiles(root, entries, name);
+  for (const path of [...files, ...notices([...files, ...programs.keys()])]) copy(path, pack, firmware.copies.get(path));
+  for (const [path, place] of programs) copy(place, pack, path);
+  if (name === 'setup') {
+    copy('/usr/lib/canaveral-setup/mke2fs.conf', pack, '/etc/mke2fs.conf');
+    cpSync(installer, join(pack, 'usr/lib/canaveral-setup'), { recursive: true });
+  }
   const image = `canaveral-${name}_${version}`;
   const releaseFile = join(pack, 'usr/lib/extension-release.d', `extension-release.${image}`);
   mkdirSync(dirname(releaseFile), { recursive: true });
@@ -85,6 +94,10 @@ for (const [name, modules] of plan.packs) {
 }
 // The sealed system partition says what an intact pack looks like.
 writeFileSync(inside('/usr/lib/canaveral-os/driver-packs.sha256'), digests.join(''));
+// The install medium loads all packs, and finds out here which ones a machine needs.
+const moduleName = path => path.split('/').at(-1).replace(/\.ko(?:\.xz)?$/, '');
+writeFileSync(inside('/usr/lib/canaveral-os/driver-packs.modules'),
+  [...plan.packs].flatMap(([name, modules]) => [...modules].map(module => `${name} ${moduleName(module)}\n`)).sort().join(''));
 writeFileSync(inside('/usr/lib/os-release'), `SYSEXT_LEVEL=${version}\n`, { flag: 'a' });
 for (const modules of plan.packs.values()) {
   for (const module of modules) rmSync(inside(tree + module), { force: true });

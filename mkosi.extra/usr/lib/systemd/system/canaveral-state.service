@@ -1,0 +1,14 @@
+[Unit]
+Description=Open the data of this machine
+DefaultDependencies=no
+Conflicts=shutdown.target
+Requires=dev-canaveral-canaveral\x2dvar.device
+# First it must be certain which disk that is. A machine that has a security
+# chip waits for its driver.
+After=dev-canaveral-canaveral\x2dvar.device canaveral-root-device.service local-fs-pre.target tpm2.target
+Before=systemd-fsck@dev-canaveral-state.service var.mount shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/canaveral-os/open-state

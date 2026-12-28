@@ -70,7 +70,8 @@ reboot_node; off=$reboot_off
 booted 1 "$off"
 [ "$(var_megabytes)" = "$size" ] || die "/var changed its size again"
 expect "/var kept what was on it" "$(run "cat /var/lib/canaveral-marker")" '^node-state-survives$'
-run "systemctl --failed --no-legend --plain | grep . && exit 1; true" || die "a service failed"
+run "! systemctl --failed --no-legend --plain | grep ." ||
+  die "a service failed: $(run "journalctl -b -o cat --no-pager -p warning | tail -n 30")"
 later "systemctl poweroff"
 for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
 [ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"

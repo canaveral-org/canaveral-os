@@ -1,0 +1,8 @@
+#!/bin/sh
+# Joins the cluster with the code on standard input. The daemon can repeat an
+# unfinished join with the same code, but refuses a finished one. That happens
+# when the power fails before canaveral-join.service deletes the code.
+set -eu
+state=/var/lib/canaveral-core/node-enrolment.json
+if [ -e "$state" ] && grep -Eq '"state": ?"active"' "$state"; then exit 0; fi
+exec /usr/lib/canaveral-core/canaverald join --system --name "$(cat "$CREDENTIALS_DIRECTORY/name")"

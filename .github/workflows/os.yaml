@@ -65,6 +65,8 @@ jobs:
           - { arch: x86-64, trial: scenario, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           # A machine takes these decisions in the same way on arm64.
           - { arch: x86-64, trial: signing, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: setup, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: encryption, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf swtpm cryptsetup-bin }
           - { arch: x86-64, trial: updates, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
     name: ${{ matrix.trial }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -87,13 +89,17 @@ jobs:
           sh tools/ci/use-snapshot.sh
           apt-get install -y -qq --no-install-recommends \
             ca-certificates mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
-            dosfstools fdisk mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
+            dosfstools fdisk mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio e2fsprogs xz-utils iproute2 udhcpd cargo gcc libc6-dev \
             sbsigntool openssl gpg gpg-agent libcryptsetup12 \
             debian-archive-keyring python3 uidmap ipxe-qemu ${{ matrix.qemu }} >/dev/null
       - name: Build release 1, and check its size and contents
         run: sh lab/build.sh 1 --measure
       - name: Build release 2
+        if: contains('scenario signing updates', matrix.trial)
         run: sh lab/build.sh 2
+      - name: Make the install medium
+        if: contains('setup encryption', matrix.trial)
+        run: sh lab/medium.sh 1
       - name: Install, update, fail an update and roll back
         if: matrix.trial == 'scenario'
         run: |
@@ -105,6 +111,16 @@ jobs:
         run: |
           sh lab/signing.sh build
           sh lab/signing.sh
+      - name: Install from the medium, also after a power cut
+        if: matrix.trial == 'setup'
+        run: |
+          sh lab/setup-scenario.sh
+          sh lab/power-scenario.sh
+      - name: Encrypt the data with a security chip, and cut the power
+        if: matrix.trial == 'encryption'
+        run: |
+          sh lab/encryption-scenario.sh
+          tpm=yes sh lab/power-scenario.sh
       - name: Let machines keep themselves up to date
         if: matrix.trial == 'updates'
         run: |
