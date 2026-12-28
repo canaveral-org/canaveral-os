@@ -58,6 +58,7 @@ const rules = [
   // The checked system partition.
   [service('systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'), 'start', 'Check the system partition while it is read'],
   [program('dmsetup'), 'start', 'Tells the device mapper that a checked partition is ready'],
+  [program('chroot'), 'start', 'Tries the system before early boot hands over to it'],
   [/^\/usr\/lib\/udev\/rules\.d\/(?:55-dm|60-persistent-storage-dm|95-dm-notify)\.rules$/, 'start', 'Names of checked partitions'],
 
   // Network.
@@ -195,7 +196,7 @@ const early = [
   service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-udevd', 'systemd-modules-load',
     'systemd-sysroot-fstab-check', 'systemd-fsck', 'system-generators/systemd-fstab-generator',
     'systemd-veritysetup', 'system-generators/systemd-veritysetup-generator'),
-  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck', 'dmsetup'),
+  program('systemctl', 'journalctl', 'systemd-tmpfiles', 'udevadm', 'kmod', 'modprobe', 'mount', 'umount', 'fsck', 'dmsetup', 'chroot'),
   /^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|55-dm|60-(?:block|persistent-storage(?:-dm)?)|61-canaveral-disk|80-drivers|95-dm-notify|99-systemd)\.rules|ata_id|scsi_id)$/,
   /^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//,
   /^\/usr\/lib\/tmpfiles\.d\/static-nodes-permissions\.conf$/,
@@ -210,7 +211,8 @@ export const earlyFiles = (root, entries) =>
 export function unexpectedEarlyPaths(root, entries, release, modules, paths) {
   const allowed = new Set([...earlyFiles(root, entries).keys(), ...[...modules].map(module => `/usr/lib/modules/${release}/${module}`),
     '/etc/initrd-release', '/usr/lib/systemd/system/emergency.service', '/usr/lib/modules-load.d/root.conf',
-    '/usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf']);
+    '/usr/lib/systemd/system/systemd-veritysetup@root.service.d/root.conf',
+    '/usr/lib/systemd/system/initrd-switch-root.service.d/check.conf']);
   const firmware = new Set(entries.map(({ path }) => path).filter(path => path.startsWith('/usr/lib/firmware')));
   const parents = new Set([...allowed].flatMap(path => path.split('/').map((_, index, parts) => parts.slice(0, index).join('/'))));
   return paths.map(path => `/${path}`).filter(path => !allowed.has(path) && !parents.has(path) && !firmware.has(path) && !earlyServices.test(path) &&
