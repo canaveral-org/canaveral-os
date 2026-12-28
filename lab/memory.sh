@@ -30,23 +30,47 @@ early=$out/early
 units=$early/usr/lib/systemd/system
 mkdir -p "$early/canaveral/driver-packs" "$early/usr/lib/modules-load.d" "$units/initrd-root-fs.target.requires" "$units/initrd.target.requires"
 cp "$release/canaveral_$version.root-$lab_arch.raw" "$early/canaveral/root.erofs"
+cp "$release/canaveral_$version.root-$lab_arch-verity.raw" "$early/canaveral/root.verity"
 for pack in "$@"; do cp "$release/canaveral-${pack}_$version.raw" "$early/canaveral/driver-packs/"; done
 echo loop > "$early/usr/lib/modules-load.d/memory.conf"
-# systemd takes root= with a file for a folder on another machine.
+part() { printf ' --section=%s@%s' "$1" "$out/$2"; }
+# shellcheck disable=SC2046 # one word for each part
+ukify inspect "$release/canaveral_$version.efi" > /dev/null \
+  $(part .linux:binary linux; part .initrd:binary initrd; part .osrel:text osrel; part .cmdline:text cmdline)
+# The kernel checks the system while it reads it, as on an installed machine.
+# Without Secure Boot, nothing else notices that the boot file is damaged. The
+# generator of systemd takes only partitions for this.
+checksum=$(tr -d '\0' < "$out/cmdline" | tr ' ' '\n' | sed -n 's/^roothash=//p')
+case $checksum in ''|*[!0-9a-f]*) echo "Release $version has no checksum of its system" >&2; exit 1 ;; esac
+cat > "$units/canaveral-memory-system.service" <<UNIT
+[Unit]
+Description=Check the system in memory while it is read
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+Requires=systemd-modules-load.service
+After=systemd-modules-load.service systemd-udevd.service
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-veritysetup attach root /canaveral/root.erofs /canaveral/root.verity $checksum
+UNIT
 cat > "$units/sysroot.mount" <<'UNIT'
 [Unit]
 Description=The system, in memory
-Requires=systemd-modules-load.service
-After=systemd-modules-load.service
+Requires=canaveral-memory-system.service
+After=canaveral-memory-system.service
 Before=initrd-root-fs.target
 OnFailure=emergency.target
 OnFailureJobMode=replace-irreversibly
 
 [Mount]
-What=/canaveral/root.erofs
+What=/dev/mapper/root
 Where=/sysroot
 Type=erofs
-Options=ro,loop
+Options=ro
 UNIT
 ln -s ../sysroot.mount "$units/initrd-root-fs.target.requires/"
 # Early boot deletes its files at the end. The mounted system stays in memory,
@@ -69,10 +93,6 @@ ln -s ../canaveral-memory-packs.service "$units/initrd.target.requires/"
 (cd "$early" && find . -mindepth 1 -print0 | LC_ALL=C sort -z |
   cpio --create --null --format=newc --reproducible --renumber-inodes --owner=0:0 --quiet) > "$out/early.cpio"
 
-part() { printf ' --section=%s@%s' "$1" "$out/$2"; }
-# shellcheck disable=SC2046 # one word for each part
-ukify inspect "$release/canaveral_$version.efi" > /dev/null \
-  $(part .linux:binary linux; part .initrd:binary initrd; part .osrel:text osrel; part .cmdline:text cmdline)
 options=$(tr -d '\0' < "$out/cmdline" | tr ' ' '\n' | grep -v -e '^root=' -e '^roothash=' -e '^systemd\.verity_' | tr '\n' ' ')
 # systemd loads each system extension in /var/lib/extensions, also one that
 # nobody signed, so that stays empty here too.

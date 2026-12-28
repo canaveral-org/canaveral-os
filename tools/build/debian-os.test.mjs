@@ -1400,14 +1400,15 @@ test('a system that runs from memory passes only when it does what it says', t =
   write('health', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/health', import.meta.url), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/efi/EFI/Linux', './boot').replaceAll('>/dev/console', '>&1')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/').replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/')
-    .replaceAll('/run/canaveral-os/', './run/canaveral-os/').replaceAll('/usr/lib/extension-release.d', './active').replace('/proc/cmdline', 'cmdline'));
+    .replaceAll('/run/canaveral-os/', './run/canaveral-os/').replaceAll('/usr/lib/extension-release.d', './active').replace('/proc/cmdline', 'cmdline').replace('had=/var/lib/canaveral-os/', 'had=./'));
   write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *FSTYPE*) cat type ;; *"/var") cat mounted ;; *) echo 7:0 ;; esac\n', 0o755);
   write('sys/dev/block/7:0/uevent', 'DEVNAME=loop0\n');
   write('dev/loop0', 'system');
   symlinkSync(write('dev/canaveral/state'), write('dev/mapper/other').replace('other', 'canaveral-state'));
   write('mounted', './dev/canaveral/state\n');
   write('run/canaveral-os/encrypted', 'yes\n');
-  const file = name => write('sys/dev/block/7:0/loop/backing_file', `${name}\n`);
+  const file = name => write('sys/dev/block/7:0/slaves/loop0/loop/backing_file', `${name}\n`);
+  write('sys/dev/block/7:0/slaves/loop1/loop/backing_file', '/canaveral/root.verity (deleted)\n');
   const health = () => {
     const { status, stdout } = spawnSync('sh', ['health'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
     return [status, stdout];
@@ -1437,13 +1438,27 @@ test('a system that runs from memory passes only when it does what it says', t =
   assert.match(health()[1], /warning: driver pack network is not active/);
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(health(), [0, ok]);
+  // It learns what the machine uses only from a release that works.
+  assert.equal(readFileSync(join(dir, 'memory-packs'), 'utf8'), 'network\n');
+  write('memory-packs', 'network\nwifi\n');
+  rmSync(join(dir, 'boot/canaveral_2.efi'));
+  assert.deepEqual(health(), [1, 'canaveral-health: FAIL: this release has no driver pack wifi, which this machine uses\n']);
+  assert.equal(readFileSync(join(dir, 'memory-packs'), 'utf8'), 'network\nwifi\n');
+  write('run/canaveral-os/driver-packs/canaveral-wifi_2.raw');
+  write('active/extension-release.canaveral-wifi_2');
+  assert.deepEqual(health(), [0, ok]);
+  // Somebody replaced the file by hand, so there is nothing to go back to.
+  rmSync(join(dir, 'run/canaveral-os/driver-packs/canaveral-wifi_2.raw'));
+  write('boot/canaveral_2.efi');
+  assert.deepEqual(health(), [0, ok]);
+  assert.equal(readFileSync(join(dir, 'memory-packs'), 'utf8'), 'network\n');
 });
 
 test('a system in memory starts only when it knows where its data is', t => {
   const { dir, write } = fixture(t);
   write('memory', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/memory', import.meta.url), 'utf8')
     .replace('/proc/cmdline', 'cmdline').replaceAll('/usr/lib/canaveral-os/', './').replaceAll('/run/systemd/', './')
-    .replace('data=/dev/canaveral/', 'data=./').replaceAll('-b "$data"', '-e "$data"'));
+    .replaceAll('/dev/', 'dev/').replace('disk;dev/', 'disk;/dev/').replaceAll('/sys/', 'sys/').replaceAll('-b "$data"', '-e "$data"'));
   for (const name of ['cannot-start', 'open-state', 'one-disk']) write(name, `#!/bin/sh\necho "${name} $1"\n${name === 'cannot-start' ? 'exit 1' : ''}\n`, 0o755);
   write('sleep', '#!/bin/sh\n', 0o755);
   const start = options => {
@@ -1455,9 +1470,29 @@ test('a system in memory starts only when it knows where its data is', t => {
   const disk = 'canaveral.state=disk systemd.mount-extra=/dev/canaveral/state:/var:ext4:nosuid,nodev';
   assert.deepEqual(start(none), [0, 'open-state nothing']);
   assert.match(start(disk).join(), /^1,cannot-start .*cannot find its data/);
-  write('canaveral-var');
+  for (const [name, partition] of [['sda', ''], ['sda1', 'esp'], ['sda2', 'canaveral-var'], ['sdb', ''], ['sdb1', 'esp']]) {
+    write(`dev/${name}`);
+    write(`sys/devices/${name.slice(0, 3)}/${name.slice(3) && `${name}/`}uevent`, `DEVNAME=${name}\n${partition && `PARTNAME=${partition}\n`}`);
+    mkdirSync(join(dir, 'sys/class/block'), { recursive: true });
+    symlinkSync(`../../devices/${name.length > 3 ? `${name.slice(0, 3)}/` : ''}${name}`, join(dir, 'sys/class/block', name));
+  }
+  mkdirSync(join(dir, 'dev/canaveral'));
+  symlinkSync('../sda2', join(dir, 'dev/canaveral/canaveral-var'));
   assert.deepEqual(start(disk), [0, 'one-disk']);
-  assert.ok(existsSync(join(dir, 'volatile-root')));
+  assert.equal(readlinkSync(join(dir, 'volatile-root')), 'dev/sda2');
+  // A copy of a stick's option on the disk with the data hides that data.
+  mkdirSync(join(dir, 'dev/disk/by-partuuid'), { recursive: true });
+  symlinkSync('../../sda1', join(dir, 'dev/disk/by-partuuid/aaaa-01'));
+  symlinkSync('../../sdb1', join(dir, 'dev/disk/by-partuuid/bbbb-01'));
+  const from = id => write('sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f',
+    Buffer.concat([Buffer.from([6, 0, 0, 0]), Buffer.from(`${id}\0`, 'utf16le')]));
+  from('AAAA-01');
+  assert.match(start(none).join(), /^1,cannot-start .*would start without its data/);
+  assert.deepEqual(start(disk), [0, 'one-disk']);
+  for (const other of ['BBBB-01', 'CCCC-01', '']) {
+    from(other);
+    assert.deepEqual(start(none), [0, 'open-state nothing'], other);
+  }
   for (const wrong of ['', 'canaveral.state=disk', 'canaveral.state=none', `${none} ${disk}`, `${disk} ${disk}`, `${none} canaveral.state=disk`,
     disk.replace('=disk', '=none'), none.replace('=none', '=disk'), disk.replace('/dev/canaveral/state', '/dev/sda1'), disk.replace('=disk', '=other')]) {
     assert.match(start(wrong).join(), /^1,cannot-start .*does not know where its data is/, wrong);

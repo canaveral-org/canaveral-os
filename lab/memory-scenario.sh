@@ -1,16 +1,19 @@
 #!/bin/sh
 # Acceptance of a system that runs from memory, inside the lab VM after:
 #   build.sh 1; memory.sh 1
-# and for `disk` also: build.sh 2; memory.sh 2; build.sh 3 --broken; memory.sh 3
+# and for `disk` and `packs` also: build.sh 2; memory.sh 2; build.sh 3 --broken;
+# memory.sh 3
 #   network  a machine without a disk starts over the network, and forgets
 #            everything when it restarts
 #   usb      a USB stick starts a machine that has other disks. None of them
 #            changes, and the machine keeps running without the stick
 #   disk     the data stays on the disk through an update and a failed one, and
 #            another disk with the same names does not change
+#   packs    an update without a driver pack that the machine uses falls back
 #   missing  the disk has lost its data partition, so the machine does not start
-#   addon    the file that says where the data is is gone or incomplete, so the
-#            machine does not start
+#   addon    the file that says where the data is is gone, incomplete or that of
+#            a stick, so the machine does not start
+#   damaged  the boot file changed, and without Secure Boot the kernel notices
 #   rejoin   a machine without a disk loses its power, and joins its cluster
 #            again as the same node. Needs CANAVERAL_OS_DAEMON and CANAVERAL_OS_CLI
 #   size     how much memory it needs
@@ -20,7 +23,7 @@ set -eu
 node=memory
 . "$(dirname "$0")/steps.sh"
 . "$(dirname "$0")/cluster.sh"
-[ $# -gt 0 ] || set -- network usb disk missing addon
+[ $# -gt 0 ] || set -- network usb disk packs missing addon damaged
 case $lab_accel in kvm*) boot_limit=240 ;; *) boot_limit=900 ;; esac
 
 cleanup() { node_stop "$node"; mirror_stop; cluster_stop; }
@@ -46,9 +49,10 @@ network_start() { # network_start FILE [QEMU OPTIONS]
 scsi() { echo "-drive if=none,id=$1,format=raw,file=$dir/$1.raw -device scsi-hd,drive=$1,serial=$1,bootindex=$2"; }
 usb_stick() { echo "-drive if=none,id=$1,format=raw,file=$dir/$1.raw -device usb-storage,id=usb-$1,drive=$1,bootindex=$2"; }
 
-facts='findmnt -rn -o SOURCE,FSTYPE,OPTIONS /; cat /sys/block/loop0/loop/backing_file; findmnt -rn -o SOURCE,FSTYPE /var; echo names: $(ls /dev/canaveral 2>/dev/null); echo packs: $(ls /run/extensions); ls -d /sys/bus/pci/drivers/8139cp; echo failed: $(systemctl --failed --no-legend --plain); systemctl is-active canaveral-memory.service'
+facts='findmnt -rn -o SOURCE,FSTYPE,OPTIONS /; cat /sys/dev/block/$(findmnt -rn -o MAJ:MIN /)/dm/uuid /sys/dev/block/$(findmnt -rn -o MAJ:MIN /)/slaves/*/loop/backing_file; findmnt -rn -o SOURCE,FSTYPE /var; echo names: $(ls /dev/canaveral 2>/dev/null); echo packs: $(ls /run/extensions); ls -d /sys/bus/pci/drivers/8139cp; echo failed: $(systemctl --failed --no-legend --plain); systemctl is-active canaveral-memory.service'
 in_memory() {
-  expect "the system is in memory" "$1" '^/dev/loop0 erofs ro'
+  expect "the system is in memory" "$1" '^/dev/mapper/root erofs ro'
+  expect "it is checked while it is read" "$1" '^CRYPT-VERITY-'
   expect "and its file is gone" "$1" '^/canaveral/root.erofs (deleted)$'
   expect "it has its driver pack" "$1" '^packs: canaveral-network_[0-9]*.raw$'
   expect "and the drivers in it" "$1" '^/sys/bus/pci/drivers/8139cp$'
@@ -64,7 +68,8 @@ network() {
   step "network: a machine without a disk"
   fresh
   network_start canaveral-memory-net_1.efi; booted 1 0
-  out=$(run "$facts; echo disks: \$(ls /sys/block | grep -v ^loop)"); printf '%s\n' "$out"
+  # The system in memory is dm-0, on top of two loop devices.
+  out=$(run "$facts; echo disks: \$(ls /sys/block | grep -v -e ^loop -e '^dm-0\$')"); printf '%s\n' "$out"
   keeps_nothing "$out"
   expect "it has no disk" "$out" '^disks:$'
   run "echo here > /var/lib/canaveral-marker" >/dev/null || die "cannot write to /var"
@@ -83,7 +88,7 @@ usb() {
   node_bare "$node" -nic user,model=virtio-net-pci -nic user,model=rtl8139 -monitor "unix:$dir/monitor/sock,server=on,wait=off" \
     -device qemu-xhci $(usb_stick stick 1) -device virtio-scsi-pci $(scsi installed 2) $(scsi memory 3) $(scsi blank 4)
   booted 1 0
-  out=$(run "$facts; echo disks: \$(ls /sys/block | grep -c ^sd); findmnt -rn -t ext4,vfat; bootctl status 2>/dev/null | grep 'Secure Boot:'"); printf '%s\n' "$out"
+  out=$(run "$facts; echo disks: \$(ls /sys/block | grep -c ^sd); findmnt -rn -o SOURCE -t ext4,vfat; bootctl status 2>/dev/null | grep 'Secure Boot:'"); printf '%s\n' "$out"
   keeps_nothing "$out"
   expect "it sees all disks" "$out" '^disks: 4$'
   expect "Secure Boot is on" "$out" 'Secure Boot: enabled (user)'
@@ -136,6 +141,27 @@ disk() {
   echo "ok: the other disk did not change"
 }
 
+packs() {
+  step "packs: an update without a driver pack that the machine uses"
+  fresh; mirror_stop; rm -rf "$work/mirror"; mirror_start
+  sh "$(dirname "$0")/memory.sh" 1 network storage >/dev/null
+  disk_from 1/canaveral-memory-disk_1.raw own
+  sh "$(dirname "$0")/memory.sh" 1 >/dev/null
+  # shellcheck disable=SC2046 # several options
+  node_bare "$node" -nic user,model=virtio-net-pci -device virtio-scsi-pci $(scsi own 1)
+  booted 1 0
+  expect "it knows its packs" "$(run "echo packs: \$(cat /var/lib/canaveral-os/memory-packs)")" '^packs: network storage$'
+  run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write to /var"
+  follow_by_hand dev
+  publish 2; update
+  reboot_node; off=$reboot_off
+  booted 1 "$off"
+  expect "release 2 does not pass without one" "$(node_log "$node" "$off")" 'canaveral-health: FAIL: this release has no driver pack storage, which this machine uses'
+  out=$(run "ls -1 /efi/EFI/Linux; cat /var/lib/canaveral-marker"); printf '%s\n' "$out"
+  expect "release 2 has no tries left" "$out" '^canaveral_2+0-3\.efi$'
+  expect "the data survived" "$out" '^node-state-survives$'
+}
+
 # The machine says TEXT, does nothing else, and tries again.
 does_not_start() {
   node_wait "$node" "$1" 0 "$boot_limit" || die "the machine does not say what is wrong"
@@ -161,12 +187,13 @@ missing() {
   echo "ok: no disk changed"
 }
 
+boot_partition() { echo "$dir/$1.raw@@$(($(sfdisk -J "$dir/$1.raw" | jq '.partitiontable.partitions[0].start') * 512))"; }
 addon() {
   for left in '' canaveral.state=disk "canaveral.state=disk systemd.mount-extra=tmpfs:/var:tmpfs:mode=0755"; do
     step "addon: the disk only says '$left'"
     fresh
     disk_from 1/canaveral-memory-disk_1.raw own
-    esp=$dir/own.raw@@$(($(sfdisk -J "$dir/own.raw" | jq '.partitiontable.partitions[0].start') * 512))
+    esp=$(boot_partition own)
     mdel -i "$esp" ::/loader/addons/state.addon.efi
     if [ -n "$left" ]; then
       ukify build --secureboot-private-key="$keys/boot.key" --secureboot-certificate="$keys/boot.crt" \
@@ -177,10 +204,39 @@ addon() {
     node_bare "$node" -nic user,model=virtio-net-pci -device virtio-scsi-pci $(scsi own 1)
     does_not_start "this machine does not know where its data is"
   done
+  step "addon: the disk with the data has the option of a stick"
+  fresh
+  disk_from 1/canaveral-memory-disk_1.raw own; disk_from 1/canaveral-memory-usb_1.raw stick
+  mcopy -i "$(boot_partition stick)" ::/loader/addons/state.addon.efi "$dir/stick.addon.efi"
+  mcopy -o -i "$(boot_partition own)" "$dir/stick.addon.efi" ::/loader/addons/state.addon.efi
+  # shellcheck disable=SC2046 # several options
+  node_bare "$node" -nic user,model=virtio-net-pci -device virtio-scsi-pci $(scsi own 1)
+  does_not_start "this machine would start without its data"
   step "addon: the release as it is, over the network"
   fresh
   network_start canaveral-memory_1.efi
   does_not_start "this machine does not know where its data is"
+}
+
+# Without Secure Boot nobody checks the signature. The kernel still notices damage.
+damaged() {
+  step "damaged: a changed block in the boot file, without Secure Boot"
+  fresh
+  image=$(ls "$releases"/1/*root-"$lab_arch".raw)
+  block=$(dump.erofs --path=/usr/bin/gpg -e "$image" | sed -n 's/^ *0: .*: *\([0-9]*\)\.\..*/\1/p')
+  [ -n "$block" ] || die "cannot find a program in the system"
+  node -e '
+    const { readFileSync, writeFileSync } = require("node:fs");
+    const [image, from, to, block] = process.argv.slice(1);
+    const system = readFileSync(image), boot = readFileSync(from);
+    const start = boot.indexOf(system.subarray(1024, 8192)) - 1024;
+    if (start < 0) throw new Error("the boot file does not hold the system");
+    writeFileSync(to, boot.fill(0, start + Number(block), start + Number(block) + 4096));
+  ' "$image" "$releases/1/canaveral-memory-net_1.efi" "$releases/1/damaged.efi" "$block"
+  network_start damaged.efi
+  node_wait "$node" "canaveral-health: " 0 "$boot_limit" || die "the machine says nothing about its health"
+  rm "$releases/1/damaged.efi"
+  expect "it notices the damage" "$(node_log "$node" 0)" 'canaveral-health: FAIL: the system partition is damaged or was changed'
 }
 
 rejoin() {
@@ -239,7 +295,7 @@ turn_off() {
 
 for name in "$@"; do
   case $name in
-    network|usb|disk|missing|addon|rejoin|size) node=memory-$name; "$name"; node_stop "$node" ;;
+    network|usb|disk|packs|missing|addon|damaged|rejoin|size) node=memory-$name; "$name"; node_stop "$node" ;;
     *) echo "unknown step: $name" >&2; exit 2 ;;
   esac
 done

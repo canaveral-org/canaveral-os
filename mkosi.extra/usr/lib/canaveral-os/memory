@@ -15,10 +15,26 @@ for option in $(cat /proc/cmdline); do
     systemd.mount-extra=*:/var:*) mount=${option#*=}; mounts="$mounts${mount%:*};" ;;
   esac
 done
+# The kernel's name of the device that link $1 leads to.
+device() { for _d in /sys/class/block/*; do [ ! "/dev/${_d##*/}" -ef "$1" ] || echo "${_d##*/}"; done; }
+# Whether the disk that this machine started from holds data. A start over the
+# network names no disk. A stick may be gone already, and then there is no answer.
+left_data() {
+  _start=$(tr -dc '0-9A-Fa-f-' < /sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tr A-F a-f) || return 1
+  [ -n "$_start" ] || return 1
+  for _ in $(seq 30); do [ ! -e "/dev/disk/by-partuuid/$_start" ] || break; sleep 1; done
+  _start=$(device "/dev/disk/by-partuuid/$_start")
+  # The partitions of a disk are folders beside each other.
+  [ -n "$_start" ] && cat "/sys/class/block/$_start"/../*/uevent 2>/dev/null | grep -qx 'PARTNAME=canaveral-var'
+}
 case $keeps$mounts in
   'disk;/dev/canaveral/state:/var:ext4;') ;;
-  # Nothing here comes from a disk, so nobody needs the security chip.
-  'none;tmpfs:/var:tmpfs;') exec /usr/lib/canaveral-os/open-state nothing ;;
+  'none;tmpfs:/var:tmpfs;')
+    ! left_data 2>/dev/null || stop 'canaveral: this machine would start without its data, so it does not start.' \
+      '  The disk that it started from holds data, but the file state.addon.efi in' \
+      '  loader/addons on its boot partition says that it keeps nothing.'
+    # Nothing here comes from a disk, so nobody needs the security chip.
+    exec /usr/lib/canaveral-os/open-state nothing ;;
   *) stop 'canaveral: this machine does not know where its data is, so it does not start.' \
     '  The file state.addon.efi in loader/addons on its boot partition is missing or' \
     '  damaged, or this release was started without it.' ;;
@@ -29,6 +45,7 @@ data=/dev/canaveral/canaveral-var
 for _ in $(seq 60); do [ ! -b "$data" ] || break; sleep 1; done
 [ -b "$data" ] || stop 'canaveral: this machine cannot find its data, so it does not start.' \
   '  The disk that it started from has no partition named canaveral-var.'
+# systemd-repart gives the data the rest of that disk. A copy of the disk that
+# somebody plugs in later could take the first name.
+ln -sfn "/dev/$(device "$data")" /run/systemd/volatile-root
 /usr/lib/canaveral-os/one-disk
-# systemd-repart gives the data the rest of that disk.
-ln -sfn "$data" /run/systemd/volatile-root
