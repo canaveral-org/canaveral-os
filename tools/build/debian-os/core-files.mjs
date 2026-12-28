@@ -45,7 +45,7 @@ const rules = [
   // Drivers.
   [program('udevadm', 'kmod', 'modprobe', 'lsmod'), 'start', 'Find hardware and load its drivers'],
   [/^\/etc\/udev\/udev\.conf$|^\/usr\/lib\/modprobe\.d\//, 'start', 'Driver settings'],
-  [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|persistent-storage|serial|infiniband)|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, and load their drivers'],
+  [/^\/usr\/lib\/udev\/(?:rules\.d\/(?:50-udev-default|60-(?:block|input-id|persistent-storage|serial|infiniband)|70-power-switch|73-special-net-names|75-net-description|80-(?:debian-compat|drivers|net-setup-link)|81-net-dhcp|99-systemd)\.rules|ata_id|scsi_id)$/, 'start', 'Name disks and network ports, find the power button, and load drivers'],
   [/^\/usr\/lib\/modules\/[^/]+\/modules\.(?:builtin(?:\.bin|\.modinfo|\.alias\.bin)?|dep(?:\.bin)?|alias(?:\.bin)?|symbols\.bin|softdep|devname|order)$/, 'start', 'Driver index, also for the driver packs'],
   // Which drivers and firmware may stay is decided in drivers.mjs.
   [/^\/usr\/lib\/modules\/[^/]+\/kernel\/.+\.ko(?:\.xz)?$/, 'start', 'Core drivers'],

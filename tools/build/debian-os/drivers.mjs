@@ -50,6 +50,7 @@ const rules = [
   [/^(?:arch\/x86\/kvm|virt\/lib|drivers\/vhost|net\/vmw_vsock)\//, 'core', 'Virtual machines'],
 
   // The machine itself.
+  [/^drivers\/input\/evdev$/, 'core', 'Passes the power button on to systemd-logind'],
   [/^drivers\/(?:char\/tpm|watchdog)\//, 'core', 'The security chip, and a restart when the kernel hangs'],
   [/^drivers\/(?:hid\/(?:hid|hid-generic|hid-hyperv|usbhid\/usbhid)|acpi\/(?:button|fan|ac|battery)|hwmon\/(?:coretemp|k10temp)|cpufreq\/(?:acpi-cpufreq|cppc_cpufreq|cpufreq-dt|raspberrypi-cpufreq)|thermal\/(?:intel\/(?:x86_pkg_temp_thermal|intel_powerclamp)|broadcom\/.+)|reset\/reset-raspberrypi|char\/hw_random\/(?:bcm2835-rng|iproc-rng200|arm_smccc_trng)|i2c\/busses\/i2c-bcm2835|nvmem\/nvmem-rmem|gpio\/.*raspberrypi.*|rtc\/rtc-efi|firmware\/(?:efi\/.+|qemu_fw_cfg))$/, 'core', 'Keyboard, power button, cooling and boot support of the machine'],
 

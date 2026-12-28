@@ -147,4 +147,10 @@ boots=$(printf '%s\n' "$log" | grep -a -c "Kernel command line: root=PARTLABEL=c
 printf '%s\n' "$log" | grep -a -q "canaveral-health: FAIL" && die "the damaged release reached its probe"
 echo "ok: fell back to release 2 from early boot"
 
+step "7. press the power button"
+off=$(log_size "$node")
+node_power_button "$node"
+node_wait "$node" "reboot: Power down" "$off" 180 || die "the power button does not turn the machine off"
+echo "ok: the power button turns the machine off"
+
 step "PASS"
