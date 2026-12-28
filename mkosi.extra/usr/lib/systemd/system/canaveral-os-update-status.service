@@ -1,6 +1,9 @@
 [Unit]
 Description=Show what the updater of Canaveral OS does
 RequiresMountsFor=/var /efi
+# It also notes that a release runs again after another one did not work. The
+# check then knows that this release is not on trial.
+Before=canaveral-health.service
 
 [Service]
 Type=oneshot

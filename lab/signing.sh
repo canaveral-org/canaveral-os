@@ -80,7 +80,7 @@ follow_by_hand dev
 for part in "root-$lab_arch.raw" "root-$lab_arch-verity.raw" "boot-$lab_arch.efi"; do
   publish 2
   flip "$folder/canaveral-dev_2.$part"
-  refused "a changed $part" "release 2 could not be installed"
+  refused "a changed $part" "Release 2 could not be installed"
 done
 
 step "3. change the boot file of release 2 after its installation"
@@ -191,7 +191,7 @@ if try_update; then die "release 4 accepts the old key"; fi
 expect "the old key no longer counts" "$update_out" "$nobody"
 sign dev "$new_keys/offline/list-spare.key"
 try_update || die "release 4 does not accept the spare key: $update_out"
-expect "the spare key counts" "$update_out" "release 4 is the newest"
+expect "the spare key counts" "$update_out" "Release 4 is the newest"
 publish 5
 update
 reboot_node; off=$reboot_off
@@ -199,11 +199,12 @@ booted 5 "$off"
 blessed 5
 rm "$(track_folder dev)"/canaveral-dev_5.*
 sign dev
-if try_update; then die "release 5 goes back to release 4"; fi
-expect "an older release is refused" "$update_out" "release 4 is older than 5"
+try_update || die "release 5 cannot look for updates: $update_out"
+expect "an older release is not installed" "$update_out" "The newest release of the dev track is 4, older than 5"
+if run "ls /efi/EFI/Linux" | grep -q 'canaveral_5+'; then die "release 5 goes back to release 4"; fi
 publish 5 stable
 follow_by_hand stable
 try_update || die "release 5 does not accept the stable key: $update_out"
-expect "the stable key counts for the stable track" "$update_out" "release 5 is the newest"
+expect "the stable key counts for the stable track" "$update_out" "Release 5 is the newest"
 
 step "PASS"

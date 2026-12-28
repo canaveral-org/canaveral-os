@@ -16,7 +16,7 @@ A machine looks for updates itself, once it follows a track. Its choices are in 
 | `restart=no` | install, but leave the restart to someone else |
 | `older=yes` | once, go to the newest release of the track even when it is older |
 
-`systemctl start canaveral-os-update-now.service` approves the release that waits, and `canaveral-os-go-back.service` returns to the previous one. `/run/canaveral-os/update.json` says what the machine is doing. A release that does not start, hangs or fails its health check is undone by itself and then skipped.
+`systemctl start canaveral-os-update-now.service` approves the release that waits, and `canaveral-os-go-back.service` returns to the previous one, which gets three tries like a new one. `/run/canaveral-os/update.json` says what the machine is doing. A release that does not start, hangs or fails its health check is undone by itself and then skipped.
 
 Run `./dev check` before pushing. It checks syntax and runs the image and PR description fixtures without starting a VM. Use Node.js 24 or newer with `rsync`, `jq`, `gpg` and OpenSSL 3 or newer. On Linux, put `cc` and `modinfo` on your path for the module fixture. The hosted `os-ci` check validates syntax. When a change can affect the image, it also builds the image for arm64 and x86-64, checks its size and contents, and runs the A/B trial in QEMU.
 

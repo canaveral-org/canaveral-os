@@ -117,8 +117,7 @@ hangs() { # HOW MINUTES
   echo "ok: a release that hangs is undone after $(($(date +%s) - hung)) seconds"
   booted 1 "$off"
   [ "$(starts 3 "$off")" = 1 ] || die "expected one start of release 3"
-  # Someone used up its tries by hand, so there was only one.
-  expect "release 3 has no tries left" "$(boot_files)" 'canaveral_3+0-1\.efi'
+  says "the machine says what happened" idle "Release 3 did not work on this machine, so release 1 runs again"
 }
 part_hang() { machine hang 8085; hangs wait 14; }
 part_freeze() { machine freeze 8086 -device i6300esb; hangs freeze 5; }
@@ -142,12 +141,14 @@ part_choices() {
   follow stable install=at-once older=yes
   later "$server"
   booted 1 "$off"
-  expect "release 2 stays on the disk" "$(boot_files)" 'canaveral_2+0-1\.efi'
+  blessed 1
+  expect "release 2 stays on the disk" "$(boot_files)" 'canaveral_2+0-10\.efi'
   run "$server" || die "the check failed"
   says "the older release stays" idle "Release 1 is the newest"
   off=$(log_size "$node")
   later "systemctl start canaveral-os-go-back.service"
   booted 2 "$off"
+  blessed 2
   expect "release 2 counts as good again" "$(boot_files)" 'canaveral_2\.efi'
   follow dev
   mirror_stop
@@ -157,6 +158,39 @@ part_choices() {
   mirror_start
   run "$server" || die "the check failed"
   says "the server is back" idle "Release 2 is the newest"
+}
+
+# The way back is gone, or leads to a release that is damaged by now.
+part_back() {
+  machine back 8091
+  publish 1; publish 2
+  off=$(log_size "$node")
+  follow dev
+  booted 2 "$off"
+  blessed 2
+  follow dev install=approval
+  publish 4
+  run "$server" || die "the check failed"
+  expect "the machine can go back to release 1" "$(run "cat /run/canaveral-os/update.json")" '"previousVersion":"1"'
+  # An update makes room first. Going back in the middle of it stops it.
+  echo "stall root-$lab_arch.raw 60" > "$mirror/.fault"
+  run "systemctl start --no-block canaveral-os-update-now.service" || die "cannot start the update"
+  served "stall .*root-$lab_arch.raw"
+  if run "systemctl start canaveral-os-go-back.service"; then die "the machine goes back to a release that is gone"; fi
+  says "release 1 is gone" failed "There is no previous release on this machine"
+  rm "$mirror/.fault"
+  off=$(log_size "$node")
+  later "$now"
+  booted 4 "$off"
+  blessed 4
+  # Without the start of its system, release 2 cannot run any more.
+  run "dd if=/dev/zero of=/dev/canaveral/canaveral_2 bs=1M count=1 conv=notrunc,fsync" >/dev/null || die "cannot damage release 2"
+  off=$(log_size "$node")
+  later "systemctl start canaveral-os-go-back.service"
+  booted 4 "$off"
+  [ "$(starts 2 "$off")" = 3 ] || die "expected 3 starts of release 2"
+  says "the machine says what happened" idle "Release 2 did not work on this machine, so release 4 runs again"
+  expect "release 4 is not on trial again" "$(boot_files)" 'canaveral_4\.efi'
 }
 
 # Power cuts and broken downloads. The machine waits for approval, so it does
@@ -243,7 +277,7 @@ part_power() {
   done
 }
 
-[ $# -gt 0 ] || set -- dev nightly stable failure hang freeze choices downloads power
+[ $# -gt 0 ] || set -- dev nightly stable failure hang freeze choices back downloads power
 running=
 for part in "$@"; do
   (step "$part"; began=$(date +%s); "part_$part"; echo "ok: $part, after $(($(date +%s) - began)) seconds") > "$work/$part.log" 2>&1 &

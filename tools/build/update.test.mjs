@@ -27,18 +27,26 @@ function machine(t) {
   const { dir, write } = fixture(t);
   write('update', readFileSync(source('mkosi.extra/usr/lib/canaveral-os/update'), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=20261227.4').replaceAll('/usr/lib/canaveral-os', './os')
-    .replaceAll('/usr/lib/systemd/', './').replaceAll('/var/lib/', './var/').replaceAll('=/run/', '=./run/').replaceAll('/efi/', './efi/'));
+    .replaceAll('/usr/lib/systemd/', './').replaceAll('/var/lib/', './var/').replaceAll('=/run/', '=./run/').replaceAll('/efi/', './efi/').replaceAll('/dev/canaveral/', './dev/'));
   for (const name of readdirSync(source('mkosi.extra/usr/lib/canaveral-os/transfers'))) {
     write(`os/transfers/${name}`, readFileSync(source(`mkosi.extra/usr/lib/canaveral-os/transfers/${name}`)));
   }
   write('os/update-source', readFileSync(source('mkosi.extra/usr/lib/canaveral-os/update-source')));
   for (const [track, folder] of [['dev', 'dev-3'], ['nightly', 'nightly-3'], ['stable', 'stable-1']]) write(`os/tracks/${track}/folder`, `${folder}\n`);
-  write('efi/EFI/Linux/canaveral_20261227.4.efi');
+  // Puts these releases on the disk, each with the tries in the name of its boot file.
+  const disk = (...names) => {
+    for (const folder of ['efi/EFI/Linux', 'dev']) rmSync(join(dir, folder), { recursive: true, force: true });
+    for (const name of names) {
+      write(`efi/EFI/Linux/canaveral_${name}.efi`);
+      for (const part of ['canaveral', 'canaveral-verity']) write(`dev/${part}_${name.split('+')[0]}`);
+    }
+  };
+  disk('20261227.4');
   write('mount', '#!/bin/sh\necho "$2" > keys\n', 0o755);
   write('uname', '#!/bin/sh\necho x86_64\n', 0o755);
   write('date', '#!/bin/sh\ncase "$*" in *%H) cat hour ;; *%s) echo 1798455600 ;; *) echo 20261228 ;; esac\n', 0o755);
   write('hour', '12\n');
-  for (const name of ['flock', 'sync']) write(name, '#!/bin/sh\n', 0o755);
+  for (const name of ['flock', 'sync', 'udevadm']) write(name, '#!/bin/sh\n', 0o755);
   // The control interface is not part of this image, so its restart is not there.
   write('systemctl', '#!/bin/sh\n[ "$1" = -q ] && exit 1\necho "$*" > restarts\n', 0o755);
   write('systemd-pull', '#!/bin/sh\necho "$4" > asked\n[ ! -e problem ] || { cat problem >&2; exit 1; }\ncat list\n', 0o755);
@@ -62,8 +70,8 @@ function machine(t) {
     assert.deepEqual([result.installs, result.restarts, result.report.state], [null, false, state]);
     return result.report;
   };
-  const boots = () => readdirSync(join(dir, 'efi/EFI/Linux')).sort();
-  return { dir, write, settings, list, update, refuses, boots, read: name => readFileSync(join(dir, name), 'utf8') };
+  const boots = () => readdirSync(join(dir, 'efi/EFI/Linux')).sort().map(name => name.slice('canaveral_'.length, -'.efi'.length));
+  return { dir, write, disk, settings, list, update, refuses, boots, read: name => readFileSync(join(dir, name), 'utf8') };
 }
 const future = 'expires-2999-01-01';
 
@@ -194,20 +202,89 @@ test('a release that failed here is skipped, also after its files are gone', t =
 });
 
 test('the user can go back to the previous release, and the machine stays there', t => {
-  const { settings, list, write, refuses, update, boots, read } = machine(t);
+  const { dir, disk, settings, list, refuses, update, boots, read } = machine(t);
   settings(['track=dev']);
   list('canaveral-dev_20261227.4.boot-x86-64.efi', future);
   assert.deepEqual(update('--go-back').report.message, 'There is no previous release on this machine.');
-  write('efi/EFI/Linux/canaveral_20261226.1.efi');
+  disk('20261226.1', '20261227.4');
   assert.equal(refuses(/is the newest/, 'idle').previousVersion, '20261226.1');
+  // Its files can be damaged by now, so it gets tries like a new one.
   const back = update('--go-back');
   assert.deepEqual([back.restarts, back.report.state, back.report.message], [true, 'restart-needed', 'Going back to release 20261226.1.']);
-  assert.deepEqual(boots(), ['canaveral_20261226.1.efi', 'canaveral_20261227.4+0-1.efi']);
+  assert.deepEqual(boots(), ['20261226.1+3-0', '20261227.4+0-10']);
   assert.equal(read('var/canaveral-os/skipped'), '20261227.4\n');
+  // An update that was cut off has emptied its place on the disk.
+  for (const part of ['canaveral', 'canaveral-verity']) {
+    disk('20261226.1', '20261227.4');
+    rmSync(join(dir, `dev/${part}_20261226.1`));
+    assert.equal(refuses(/is the newest/, 'idle').previousVersion, undefined);
+    assert.equal(refuses(/There is no previous release/, 'failed', '--go-back').previousVersion, undefined);
+    assert.deepEqual(boots(), ['20261226.1', '20261227.4']);
+  }
+});
+
+test('a machine that waits for its restart into another release keeps saying so', t => {
+  const { disk, settings, list, refuses, update, boots } = machine(t);
+  const waits = version => {
+    for (const args of [[], ['--status'], ['--now']]) {
+      assert.equal(refuses(new RegExp(`Release ${version} is installed and starts at the next restart`), 'restart-needed', ...args).pendingVersion, version);
+    }
+  };
+  list('canaveral-dev_20261227.4.boot-x86-64.efi', 'canaveral-stable_20261226.1.boot-x86-64.efi', future);
+  disk('20261226.1', '20261227.4');
+  settings(['track=dev', 'restart=no']);
+  assert.deepEqual([update('--go-back').restarts, boots()], [false, ['20261226.1+3-0', '20261227.4+0-10']]);
+  waits('20261226.1');
+  // Asked again, now that the machine may restart.
+  settings(['track=dev']);
+  assert.equal(update('--go-back').restarts, true);
+  // Back to a newer one. That one goes first, so this one can keep its name.
+  disk('20261227.4', '20261228.1+0-10');
+  settings(['track=dev', 'restart=no']);
+  assert.deepEqual([update('--go-back').restarts, boots()], [false, ['20261227.4', '20261228.1+3-0']]);
+  waits('20261228.1');
+  refuses(/There is no other release to go back to/, 'restart-needed', '--go-back');
+  disk('20261227.4');
+  settings(['track=stable', 'install=at-once', 'older=yes', 'restart=no']);
+  assert.equal(update().installs, '20261226.1');
+  disk('20261226.1+3-0', '20261227.4+0-10');
+  waits('20261226.1');
+});
+
+test('a release that has to run again is not on trial again', t => {
+  const { disk, settings, list, refuses, boots } = machine(t);
+  settings(['track=dev']);
+  list('canaveral-dev_20261227.4.boot-x86-64.efi', future);
+  // The names that the boot loader leaves after three starts of the other one.
+  disk('20261226.1+0-3', '20261227.4+0-11');
+  const report = refuses(/Release 20261226\.1 did not work on this machine, so release 20261227\.4 runs again/, 'idle', '--status');
+  assert.deepEqual([report.onTrial, report.previousVersion, boots()], [false, undefined, ['20261226.1+0-3', '20261227.4']]);
+  // The power failed before this release had made room for the older one.
+  disk('20261226.1+3-0', '20261227.4');
+  assert.deepEqual([refuses(/is the newest/, 'idle').previousVersion, boots()], ['20261226.1', ['20261226.1+3-0', '20261227.4']]);
+  // The last try of a new release is still a try.
+  disk('20261226.1', '20261227.4+0-3');
+  assert.equal(refuses(/is being tried/, 'idle', '--status').onTrial, true);
+});
+
+test('nothing unchecked gets into the status file', t => {
+  const { disk, write, settings, update, boots } = machine(t);
+  disk('20261226.1', '20261227.4');
+  write('efi/EFI/Linux/canaveral_x"y.efi');
+  settings(['track=dev"', 'install="night"']);
+  // update() reads the status file as JSON each time.
+  assert.equal(update().report.message, 'Refused: there is no track with that name.');
+  settings(['track=dev', 'install="night"']);
+  for (const args of [[], ['--status'], ['--now']]) {
+    const { report } = update(...args);
+    assert.deepEqual([report.message, report.install], ['Refused: the setting for the moment of an update is not known.', 'approval']);
+  }
+  assert.equal(update('--go-back').report.state, 'restart-needed');
+  assert.deepEqual(boots(), ['20261226.1+3-0', '20261227.4+0-10', 'x"y']);
 });
 
 test('a machine takes an older release only when the user asks for it', t => {
-  const { settings, list, refuses, update, boots, read } = machine(t);
+  const { disk, settings, list, refuses, update, boots, read } = machine(t);
   list('canaveral-stable_20261226.1.boot-x86-64.efi', future);
   settings(['track=stable', 'install=at-once']);
   refuses(/The newest release of the stable track is 20261226\.1, older than 20261227\.4\. This machine waits for a newer one/, 'waiting');
@@ -215,8 +292,14 @@ test('a machine takes an older release only when the user asks for it', t => {
   const result = update();
   assert.deepEqual([result.installs, result.restarts], ['20261226.1', true]);
   // The boot loader prefers the newest release that has tries left.
-  assert.deepEqual(boots(), ['canaveral_20261227.4+0-1.efi']);
+  assert.deepEqual(boots(), ['20261227.4+0-10']);
   assert.equal(read('var/canaveral-os/update.conf'), 'track=stable\ninstall=at-once\n');
+  // The installer leaves alone what is on the disk already. It gets new tries, also after it failed.
+  for (const name of ['20261226.1', '20261226.1+0-3', '20261226.1+0-10']) {
+    disk(name, '20261227.4');
+    settings(['track=stable', 'install=at-once', 'older=yes']);
+    assert.deepEqual([update().restarts, boots()], [true, ['20261226.1+3-0', '20261227.4+0-10']], name);
+  }
 });
 
 test('an update carries only the used part of a slot, all of it with checksums', t => {

@@ -70,7 +70,7 @@ for name in network storage; do
     die "cannot download the $name pack"
 done
 try_update || die "the machine cannot compare its release with the newest one: $update_out"
-expect "the newest release is not installed again" "$update_out" "release 1 is the newest"
+expect "the newest release is not installed again" "$update_out" "Release 1 is the newest"
 run "systemctl restart systemd-sysext.service canaveral-driver-packs.service && systemctl restart systemd-networkd-wait-online.service" ||
   die "cannot install the driver pack"
 adapters=2
