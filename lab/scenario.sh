@@ -31,7 +31,11 @@ check_lease() {
 }
 
 step "1. install and boot release 1"
-node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack; booted 1 0
+# QEMU's monitor presses the power button at the end. Only the owner may use it.
+mkdir -m 700 "$dir/monitor"
+node_start "$node" -netdev user,id=pack,net=10.0.3.0/24 -device rtl8139,netdev=pack \
+  -monitor "unix:$dir/monitor/sock,server=on,wait=off"
+booted 1 0
 check_lease
 out=$(run "grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
 echo "$out"
@@ -128,9 +132,15 @@ printf '%s\n' "$run_out" | grep -a -q "canaveral-wifi_9" || die "systemd-sysext 
 echo "ok: a release that already worked stays up"
 
 step "7. press the power button"
+run "(journalctl -q -f -n 0 -o cat -u systemd-logind > /dev/console &)" || die "cannot follow the log"
 off=$(log_size "$node")
-node_power_button "$node"
-node_wait "$node" "reboot: Power down" "$off" 180 || die "the power button does not turn the machine off"
+echo system_powerdown | socat -t 2 - "UNIX-CONNECT:$dir/monitor/sock" >/dev/null
+node_wait "$node" "Power key pressed" "$off" 60 || die "the system does not notice the power button"
+for _ in $(seq 180); do
+  [ -f "$dir/qemu.pid" ] || break
+  sleep 1
+done
+[ ! -f "$dir/qemu.pid" ] || die "the power button does not turn the machine off"
 echo "ok: the power button turns the machine off"
 
 step "PASS"
