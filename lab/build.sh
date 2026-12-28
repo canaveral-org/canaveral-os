@@ -179,7 +179,7 @@ set -- "$out"/canaveral-*_"$version".raw
 [ -e "$1" ] || shift
 node "$src/lab/check-core-size.mjs" "$variant" "$lab_arch" "$root_slot" "$boot_file" "$@"
 # shellcheck disable=SC2086 # nothing, or one word
-node --no-warnings "$src/lab/check-core-files.mjs" $lab "$root_slot" "$boot_file"
+node --no-warnings "$src/lab/check-core-files.mjs" $lab "$root_slot" "$boot_file" "$@"
 if [ "$measure" = 1 ]; then
   set --
   if [ -n "$policy" ]; then set -- --policy "$policy"; fi
@@ -195,3 +195,6 @@ rm -rf "$release"
 mv "$out" "$release"
 trap - EXIT
 ls -l "$release"
+if [ -n "$lab" ]; then
+  echo "This release has a root shell on its serial console, so it is only for the lab. --product builds the one for real machines."
+fi

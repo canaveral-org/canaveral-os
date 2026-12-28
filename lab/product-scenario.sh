@@ -53,6 +53,9 @@ jq -r .joinString "$dir/code.json" | os install "$approval" --name node-1 --join
 boot_probe 1 "$off"
 for _ in $(seq 60); do [ "$(cluster_node node-1)" != active ] || break; sleep 1; done
 expect "the machine joined the cluster" "$(cluster_node node-1)" '^active$'
+health() { cluster_cli node list | jq -c '.items[] | select(.name == "node-1") | .inventory.health'; }
+for _ in $(seq 60); do [ "$(health | jq .healthy)" != true ] || break; sleep 1; done
+expect "the cluster finds it healthy" "$(health)" '"healthy":true'
 no_shell "the installed machine"
 
 step "3. damage its data"
@@ -81,9 +84,11 @@ dd if=/dev/zero of="$dir/target.raw" bs=512 seek=$((partition + block / 512)) co
 off=$(log_size "$node")
 machine_start
 node_wait "$node" "Failed to start initrd-switch-root.service" "$off" "$boot_limit" || die "the machine does not notice its damaged system"
-no_shell "a machine with a damaged system"
 again=$(log_size "$node")
 node_wait "$node" "Kernel command line: " "$again" 120 || die "the machine does not try again"
+# It restarts every few seconds, so these keys arrive while a kernel starts.
+# One crashed that way in QEMU, so nothing after this waits for the machine.
+no_shell "a machine with a damaged system"
 if node_log "$node" "$off" | grep -a -q 'fallback shell'; then die "the machine offered a shell"; fi
 echo "ok: a machine with a damaged system tries again"
 

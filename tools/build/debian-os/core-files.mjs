@@ -96,13 +96,14 @@ const rules = [
   // The scripts of the system. Nothing connects this shell to a person.
   [program('sh', 'dash', 'findmnt', 'grep', 'sed', 'seq', 'sleep', 'cat', 'ln', 'mv'), 'start', 'Scripts that open the data, find the disk and check a new release'],
   [program('date', 'head', 'sort', 'sync', 'tail', 'tr', 'uname'), 'update', 'Scripts that install a release'],
+  [program('df'), 'run', 'Room on the disk. Without it canaverald reports an unhealthy node'],
 
   [/^\/usr\/share\/(?:doc\/[^/]+(?:\/copyright)?|common-licenses\/[^/]+)$/, 'start', 'License texts of the shipped packages'],
 ];
 
 // Only an image for the lab has these: a root shell on the serial console, which
 // the lab scripts use, and the programs that they call there.
-export const labPrograms = ['bash', 'cp', 'dd', 'df', 'env', 'id', 'ls', 'stat', 'stty', 'touch', 'wc'];
+export const labPrograms = ['bash', 'cp', 'dd', 'env', 'id', 'ls', 'stat', 'stty', 'touch', 'wc'];
 const labRules = [
   [program(...labPrograms), 'lab', 'Root shell on the serial console'],
   [/^\/usr\/lib\/systemd\/system-generators\/systemd-getty-generator$/, 'lab', 'Start the serial console'],

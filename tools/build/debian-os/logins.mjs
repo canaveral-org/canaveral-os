@@ -21,27 +21,52 @@ const own = new Map(Object.entries({
   'canaveral-screen.service': connection,
   'canaveral-connection@.service': connection,
   'canaveral-os-control@.service': '/usr/lib/canaveral-core/canaverald --machine-control',
-}).map(([unit, program]) => [unit, new RegExp(`^Exec(?:Start|Stop|Reload|Condition)\\w*=(?!$|${program}$)`, 'm')]));
-// A file is no keyboard, unless it is a device.
-const keyboard = /^(?:StandardInput=(?!null|data|file:(?!\/dev\/|.*\/\.\.\/))|TTYPath=)/m;
-const unitFile = /^\/(?:usr\/lib|etc|run)\/systemd\/system\/(?:[^/]+\.(?:wants|requires|upholds)\/)?([^/]+?)(?:\.d\/[^/]+)?$/;
-const options = /^(?:(?:rd)?init=.*|systemd\.(?:unit|wants|debug.shell|debug_shell|run|setenv|import_credentials=(?:y|1|t|on)|set_credential).*|rd\.(?:break|shell|systemd\.unit).*|single|emergency|rescue|-b|s|S|[1-5])$/;
+}).map(([unit, program]) => [unit, new RegExp(`^(?:${program})?$`)]));
+// Settings that count for many services, also for those three.
+const shared = /^(?:service|.*-\.service)$/;
+const unitFile = /^\/(?:usr\/(?:local\/)?lib|etc|run)\/systemd\/system(?:\.(?:control|attached))?\/(?:[^/]+\.(?:wants|requires|upholds)\/)?([^/]+?)(?:\.d\/[^/]+)?$/;
+const managerFile = /^\/(?:usr\/(?:local\/)?lib|etc|run)\/systemd\/system\.conf(?:\.d\/[^/]+)?$/;
 
-export function logins(root, entries, commandLine) {
+// A line that ends in a backslash goes on in the next one, and there may be
+// spaces around the first =.
+const settings = text => text.replace(/\\\n/g, ' ').split('\n').map(line => /^\s*([^\s=#;]+)\s*=\s*(.*?)\s*$/.exec(line))
+  .filter(Boolean).map(([, name, value]) => ({ name, value }));
+const starts = ({ name }) => /^Exec(?:Start|Stop|Reload|Condition)/.test(name);
+// A file is no keyboard, unless it is a device.
+const keyboard = ({ name, value }) => (name === 'TTYPath' && value) ||
+  (name === 'StandardInput' && !/^(?:|null|data|file:(?!\/dev\/|.*\/\.\.\/).*)$/.test(value)) ||
+  (name.startsWith('Exec') && /<\s*\/dev\/(?!null\b)/.test(value));
+
+const no = '=(?:no|n|0|false|f|off)$';
+// systemd reads - as _ in the names of these.
+const options = new RegExp(`^(?:(?:rd)?init=|(?:rd\\.)?systemd\\.(?:${any('unit', 'wants', 'debug_shell', 'crash_shell', 'confirm_spawn', 'run', 'setenv', 'set_credential',
+  `import_credentials(?!${no})`)})|rd\\.(?:break|shell|emergency|rescue)|e?kgdboc|kgdbwait|kdb|(?:single|emergency|rescue|_b|s|S|[1-5])$)`);
+const credentials = new RegExp(`^systemd\\.import_credentials${no}`);
+
+export const filesIn = root => path => readFileSync(join(root, path.slice(1)), 'utf8');
+
+/// Looks at the files of one part of an image: the system, early boot or a pack.
+/// `read` gives the text of a file. Only the system has a kernel command line.
+export function logins(entries, read, commandLine) {
   const found = [];
-  const read = path => readFileSync(join(root, path.slice(1)), 'utf8');
-  for (const { path, type } of entries) {
+  for (const { path, type, executable } of entries) {
     if (type === 'directory' || path.startsWith('/usr/share/doc/')) continue;
-    const name = posix.basename(path);
-    if (programs.test(name) && /\/(?:s?bin|lib|libexec|lib\/systemd(?:\/system-generators)?)\/[^/]+$/.test(path)) found.push(`Gives a shell or a login: ${path}`);
-    if (name === 'authorized_keys' || /^\/etc\/(?:ssh|pam\.d)\//.test(path)) found.push(`Lets somebody log in: ${path}`);
+    if ((executable || type === 'symlink') && programs.test(posix.basename(path))) found.push(`Gives a shell or a login: ${path}`);
+    if (posix.basename(path) === 'authorized_keys' || /^\/etc\/(?:ssh|pam\.d)\//.test(path)) found.push(`Lets somebody log in: ${path}`);
+    if (managerFile.test(path) && type === 'file' && settings(read(path)).some(({ name, value }) => name === 'CrashShell' && !/^(?:no|n|0|false|f|off|)$/i.test(value))) {
+      found.push(`Gives a shell after a crash: ${path}`);
+    }
     const unit = unitFile.exec(path)?.[1];
     if (!unit) continue;
     if (units.test(unit)) found.push(`Starts a shell or a login: ${path}`);
     else if (type !== 'file') continue;
     else if (own.has(unit)) {
-      if (own.get(unit).test(read(path))) found.push(`Starts another program than its own: ${path}`);
-    } else if (keyboard.test(read(path))) found.push(`Reads from a keyboard: ${path}`);
+      if (settings(read(path)).some(one => starts(one) && !own.get(unit).test(one.value))) found.push(`Starts another program than its own: ${path}`);
+    } else {
+      const lines = settings(read(path));
+      if (lines.some(keyboard)) found.push(`Reads from a keyboard: ${path}`);
+      if (shared.test(unit) && lines.some(starts)) found.push(`Starts a program in many services: ${path}`);
+    }
   }
   const has = path => entries.some(entry => entry.path === path && entry.type === 'file');
   // `*` and `!` fit no password, and an empty field needs none.
@@ -53,8 +78,13 @@ export function logins(root, entries, commandLine) {
       if (!locked.test(password) && !(path === '/etc/gshadow' && password === '')) found.push(`Has a password, or needs none: ${account} in ${path}`);
     }
   }
-  for (const option of commandLine.split(/\s+/)) {
-    if (options.test(option)) found.push(`Starts something else than the system: kernel option ${option}`);
-  }
+  if (commandLine === undefined) return found;
+  const given = commandLine.split(/\s+/).map(option => {
+    const [name, ...value] = option.replaceAll('"', '').split('=');
+    return [name.replaceAll('-', '_'), ...value].join('=');
+  });
+  for (const option of given.filter(option => options.test(option))) found.push(`Starts something else than the system: kernel option ${option}`);
+  // Otherwise files on the boot partition can bring accounts and services.
+  if (!given.some(option => credentials.test(option))) found.push('Takes settings from the boot partition: no kernel option systemd.import_credentials=no');
   return found;
 }

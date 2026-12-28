@@ -3,8 +3,12 @@
 # machine after a minute. Nobody can log in to repair anything here. A new
 # release has a few tries, and then the one before it starts.
 set -u
-[ $# -gt 0 ] || set -- 'canaveral: this machine cannot start, because this failed:' \
-  "$(systemctl --failed --no-legend --plain --full | sed 's/ .*//; s/^/  /')"
+if [ $# = 0 ]; then
+  set -- 'canaveral: this machine cannot start, because this failed:' \
+    "$(systemctl --failed --no-legend --plain --full | sed 's/ .*//; s/^/  /')"
+  # What waits for it did not fail, so systemd lists nothing.
+  [ -e /dev/canaveral/canaveral-var ] || set -- "$@" '  the partition canaveral-var with the data is missing'
+fi
 # The console may be a serial port that nobody watches, so use the screen too.
 for screen in /dev/console /dev/tty0; do
   printf '%s\n' '' "$@" '  It tries again in a minute.' >"$screen"

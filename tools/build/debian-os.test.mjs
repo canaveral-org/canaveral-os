@@ -1429,7 +1429,8 @@ test('only the driver packs built with this release load', t => {
 test('a machine that cannot start says what failed, and restarts', t => {
   const { dir, write } = fixture(t);
   write('cannot-start', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/cannot-start', import.meta.url), 'utf8')
-    .replace('/dev/console /dev/tty0', 'console tty0'));
+    .replace('/dev/console /dev/tty0', 'console tty0').replace('/dev/canaveral/', './dev/canaveral/'));
+  write('dev/canaveral/canaveral-var');
   write('sleep', '#!/bin/sh\necho "sleep $*" >> calls\n', 0o755);
   write('systemctl', `#!/bin/sh
 case $* in *--failed*) printf '%s\\n' 'var.mount loaded failed failed /var' 'other.service loaded failed failed Other' ;;
@@ -1440,6 +1441,10 @@ case $* in *--failed*) printf '%s\\n' 'var.mount loaded failed failed /var' 'oth
     assert.match(readFileSync(join(dir, screen), 'utf8'), /cannot start, because this failed:\n  var\.mount\n  other\.service\n  It tries again/);
   }
   assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), 'sleep 60\nsystemctl --force reboot\n');
+  // systemd only says that a mount failed, not that its disk never showed up.
+  rmSync(join(dir, 'dev/canaveral/canaveral-var'));
+  spawnSync('sh', ['cannot-start'], { cwd: dir, env: { PATH: dir + ':' + process.env.PATH } });
+  assert.match(readFileSync(join(dir, 'console'), 'utf8'), /  the partition canaveral-var with the data is missing\n  It tries again/);
 });
 
 test('the security chip is closed in every start before the data is used', t => {
