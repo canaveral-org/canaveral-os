@@ -267,8 +267,12 @@ if ! /usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update
 fi
 if [ "$older" = true ]; then
   prefer "$next"
-  sed '/^older=/d' "$settings" > "$settings.new"
-  mv "$settings.new" "$settings"
+  # canaverald takes the same lock to write other choices.
+  (
+    flock 8
+    sed '/^older=/d' "$settings" > "$settings.new"
+    mv "$settings.new" "$settings"
+  ) 8> "$run/update-settings.lock"
 fi
 sync
 previous=
