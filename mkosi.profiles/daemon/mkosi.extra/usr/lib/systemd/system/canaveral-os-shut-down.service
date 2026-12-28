@@ -1,0 +1,6 @@
+[Unit]
+Description=Shut the machine down
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block poweroff
