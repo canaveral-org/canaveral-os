@@ -1305,9 +1305,8 @@ test('a missing driver pack stops only a release that is still on trial', t => {
 test('a machine with two copies of the same disk waits until one is gone', t => {
   const { dir, write } = fixture(t);
   write('one-disk', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/one-disk', import.meta.url), 'utf8')
-    .replaceAll('/run/udev/data', './data').replaceAll('>/dev/console', '>&1'));
+    .replaceAll('/run/udev/data', './data').replaceAll('/dev/', './').replace('/proc/sysrq-trigger', './sysrq'));
   write('udevadm', '#!/bin/sh\necho "$*"\n', 0o755);
-  write('systemctl', '#!/bin/sh\necho "$*"\n', 0o755);
   write('sleep', '#!/bin/sh\nrm data/b8:4\n', 0o755);
   const start = () => spawnSync('sh', ['one-disk'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
   const own = 'S:disk/by-partlabel/canaveral-var\nS:canaveral/canaveral-var\n';
@@ -1315,10 +1314,15 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   // Another disk has the same names, but the machine did not start from it.
   write('data/b8:4', 'S:disk/by-partlabel/canaveral-var\n');
   assert.deepEqual([start().status, start().stdout], [0, 'settle --timeout=30\n']);
+  assert.ok(!existsSync(join(dir, 'sysrq')));
   write('data/b8:4', own);
   const { status, stdout } = start();
   assert.equal(status, 0);
-  assert.match(stdout, /^settle --timeout=30\ncanaveral: two disks hold the same copy of Canaveral OS\..*\n--force reboot\n$/);
+  assert.equal(stdout, 'settle --timeout=30\n');
+  for (const screen of ['console', 'tty0']) {
+    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS\./);
+  }
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {

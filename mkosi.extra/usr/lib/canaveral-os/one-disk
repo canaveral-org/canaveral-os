@@ -8,7 +8,12 @@ state_partitions() { grep -lx 'S:canaveral/canaveral-var' /run/udev/data/b* 2>/d
 several() { [ "$(state_partitions | grep -c .)" -gt 1 ]; }
 several || exit 0
 while several; do
-  echo "canaveral: two disks hold the same copy of Canaveral OS. Remove the one that this machine should not use, such as a USB stick. It then restarts." >/dev/console
+  # The console may be a serial port that nobody watches, so use the screen too.
+  for screen in /dev/console /dev/tty0; do
+    echo "canaveral: two disks hold the same copy of Canaveral OS. Remove the one that this machine should not use, such as a USB stick. It then restarts." >"$screen"
+  done 2>/dev/null
   sleep 10
 done
-systemctl --force reboot
+# Without the disk that is gone, no program may be left to restart the machine.
+# Nothing is mounted for writing yet.
+echo b >/proc/sysrq-trigger

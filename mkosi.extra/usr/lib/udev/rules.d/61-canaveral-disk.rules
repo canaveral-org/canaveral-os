@@ -2,4 +2,14 @@
 # partitions with the same names. Give only those on the disk that the machine
 # started from a name in /dev/canaveral. systemd's blkid sets this property on
 # the disk with the EFI partition that the boot loader reports.
-ACTION!="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_GPT_AUTO_ROOT_UUID}=="?*", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
+ACTION=="remove", GOTO="canaveral_disk_end"
+SUBSYSTEM!="block", GOTO="canaveral_disk_end"
+ENV{DEVTYPE}!="partition", GOTO="canaveral_disk_end"
+ENV{ID_PART_ENTRY_NAME}=="", GOTO="canaveral_disk_end"
+
+ENV{ID_PART_GPT_AUTO_ROOT_UUID}=="?*", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
+# Some firmware hides its variables from a running system. The names have to do
+# then, and one-disk stops the machine when they fit two disks.
+TEST!="/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f", SYMLINK+="canaveral/$env{ID_PART_ENTRY_NAME}"
+
+LABEL="canaveral_disk_end"
