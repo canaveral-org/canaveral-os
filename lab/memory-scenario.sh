@@ -9,7 +9,8 @@
 #            changes, and the machine keeps running without the stick
 #   disk     the data stays on the disk through an update and a failed one, and
 #            another disk with the same names does not change
-#   packs    an update without a driver pack that the machine uses falls back
+#   packs    an update without a driver pack that the machine uses falls back.
+#            Going back to a release with fewer packs works
 #   missing  the disk has lost its data partition, so the machine does not start
 #   addon    the file that says where the data is is gone, incomplete or that of
 #            a stick, so the machine does not start
