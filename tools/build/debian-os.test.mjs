@@ -1351,7 +1351,7 @@ test('a machine with two copies of the same disk waits until one is gone', t => 
   assert.equal(status, 0);
   assert.equal(stdout, 'settle --timeout=30\n');
   for (const screen of ['console', 'tty0']) {
-    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS,[^]*add canaveral\.disk=usb /m);
+    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS,[^]*type canaveral\.disk=usb /m);
   }
   assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 
