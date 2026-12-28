@@ -66,7 +66,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             ca-certificates mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
-            dosfstools mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
+            dosfstools fdisk mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio \
             debian-archive-keyring python3 uidmap ipxe-qemu ${{ matrix.qemu }} >/dev/null
       - name: Build release 1, and check its size and contents
         run: sh lab/build.sh 1 --measure

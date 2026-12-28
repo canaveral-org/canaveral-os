@@ -92,7 +92,7 @@ node_boot() {
   "$lab_qemu" -machine "$lab_machine" -accel "$lab_accel" -cpu "$lab_cpu" -smp 2 -m 2048 \
     -drive "if=pflash,format=raw,readonly=on,file=$lab_code" \
     -drive if=pflash,format=raw,file="$_d/vars.fd" \
-    -device virtio-scsi-pci -device scsi-hd,drive=system \
+    -device virtio-scsi-pci -device scsi-hd,drive=system,bootindex=0 \
     -drive "if=none,id=system,format=raw,file=$_d/disk.raw" "$@" \
     -chardev "socket,id=s0,path=$_d/serial.sock,server=on,wait=off,logfile=$_d/serial.log" \
     -serial chardev:s0 -display none -monitor none \

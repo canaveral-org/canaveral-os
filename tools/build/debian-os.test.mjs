@@ -1085,7 +1085,7 @@ test('the two disk guests share only a private socket and keep distinct adapters
       assert.ok(args.includes('if=pflash,format=raw,file=' + join(work, 'nodes', node, 'vars.fd')));
       assert.deepEqual(args.filter(a => ['-net', '-nic', '-netdev'].includes(a)), ['-netdev']);
       assert.deepEqual(args.filter((_, i) => args[i - 1] === '-device'),
-        ['virtio-scsi-pci', 'scsi-hd,drive=system', 'virtio-net-pci,netdev=lan,mac=' + mac]);
+        ['virtio-scsi-pci', 'scsi-hd,drive=system,bootindex=0', 'virtio-net-pci,netdev=lan,mac=' + mac]);
       assert.equal(args[args.indexOf('-netdev') + 1],
         'stream,id=lan,server=' + server + ',addr.type=unix,addr.path=' + join(work, 'link.sock'));
       assert.equal(start(node).stdout, result.stdout);
@@ -1331,6 +1331,38 @@ test('a driver pack loads only when it is the one built with this release', t =>
   assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
   pack('canaveral-storage_2');
   assert.deepEqual(check(), ['', ['canaveral-network_1']]);
+});
+
+test('a machine with two copies of the same disk waits until one is gone', t => {
+  const { dir, write } = fixture(t);
+  write('one-disk', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/one-disk', import.meta.url), 'utf8')
+    .replaceAll('/run/udev/data', './data').replaceAll('/dev/', './').replaceAll('/sys/', './sys/').replace('/proc/sysrq-trigger', './sysrq'));
+  write('udevadm', '#!/bin/sh\necho "$*"\n', 0o755);
+  write('sleep', '#!/bin/sh\nrm data/b8:4\n', 0o755);
+  const start = () => spawnSync('sh', ['one-disk'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+  const own = 'S:disk/by-partlabel/canaveral-var\nS:canaveral/canaveral-var\n';
+  write('data/b259:4', own);
+  // Another disk has the same names, but the machine did not start from it.
+  write('data/b8:4', 'S:disk/by-partlabel/canaveral-var\n');
+  assert.deepEqual([start().status, start().stdout], [0, 'settle --timeout=30\n']);
+  assert.ok(!existsSync(join(dir, 'sysrq')));
+  write('data/b8:4', own);
+  const { status, stdout } = start();
+  assert.equal(status, 0);
+  assert.equal(stdout, 'settle --timeout=30\n');
+  for (const screen of ['console', 'tty0']) {
+    assert.match(readFileSync(join(dir, screen), 'utf8'), /^canaveral: two disks hold the same copy of Canaveral OS\./);
+  }
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
+
+  // The disk of a USB stick comes after the stick itself.
+  rmSync(join(dir, 'sysrq'));
+  const stick = 'sys/bus/usb/drivers/usb-storage/2-1:1.0';
+  write(`${stick}/driver`);
+  write('late', own);
+  write('sleep', `#!/bin/sh\nif [ -e late ]; then mkdir -p ${stick}/host6/target6:0:0/6:0:0:0/block/sda; mv late data/b8:4; else rm data/b8:4; fi\n`, 0o755);
+  assert.equal(start().stdout, 'settle --timeout=30\nsettle --timeout=3\n');
+  assert.equal(readFileSync(join(dir, 'sysrq'), 'utf8'), 'b\n');
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {

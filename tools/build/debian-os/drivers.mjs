@@ -34,7 +34,7 @@ const rules = [
   // The ESP uses VFAT defaults. Linux requests the code page and charset
   // at mount time, so they are absent from the hard module dependencies.
   [/^fs\/(?:fat\/(?:fat|vfat)|nls\/nls_(?:base|cp437|ascii))$/, 'core', 'Mount the EFI system partition for boot image updates'],
-  [/^fs\/efivarfs\/efivarfs$/, 'core', 'Read the EFI boot count variable to bless a successful update'],
+  [/^fs\/efivarfs\/efivarfs$/, 'boot', 'Read which disk the machine started from, and the tries of a new release'],
   [/^drivers\/(?:block\/loop|md\/dm-(?:mod|verity|crypt|bufio|integrity))$/, 'core', 'Extension images, volumes and disk encryption'],
   [/^(?:arch\/(?:arm64|x86)\/crypto|crypto|lib)\//, 'core', 'Ciphers and checksums that filesystems, the mesh and disk encryption request by name'],
 
