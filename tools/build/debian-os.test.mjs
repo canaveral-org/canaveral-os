@@ -1300,45 +1300,35 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('indeterminate'), [0, ok]);
-  // A pack that was set aside is missing too.
-  write('extensions/canaveral-storage_2.raw.damaged');
-  assert.deepEqual(boot('indeterminate'), [1, 'canaveral-health: FAIL: driver pack storage is not active\n']);
 });
 
-test('a damaged driver pack is set aside, and the next update still brings a new one', t => {
+test('a driver pack loads only when it is the one built with this release', t => {
   const { dir, write } = fixture(t);
-  write('driver-packs', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/driver-packs', import.meta.url), 'utf8')
+  write('check', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/check-driver-packs', import.meta.url), 'utf8')
+    .replace('. /usr/lib/os-release', 'IMAGE_VERSION=2').replaceAll('/usr/lib/canaveral-os/', './')
     .replaceAll('/var/lib/extensions', './extensions').replaceAll('/run/', './run/').replaceAll('>/dev/console', '>&1'));
-  // The stand-in "mounts" a pack by naming the release in its text.
-  write('mount', '#!/bin/sh\nread -r id < "$5"; [ "$id" != damaged ] || exit 32\nd=$6/usr/lib/extension-release.d; mkdir -p "$d"; echo ID=debian > "$d/extension-release.$id"\n', 0o755);
-  write('umount', '#!/bin/sh\nrm -r "$1/usr"\n', 0o755);
-  const packs = (...args) => {
-    const { status, stdout, stderr } = spawnSync('sh', ['driver-packs', ...args], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+  const line = name => `${createHash('sha256').update(name).digest('hex')}  ${name}.raw\n`;
+  write('driver-packs.sha256', line('canaveral-network_2') + line('canaveral-storage_2') + line('canaveral-wifi_2'));
+  const pack = (name, text = name) => write(`extensions/${name}.raw`, text);
+  const check = () => {
+    const { status, stdout, stderr } = spawnSync('sh', ['check'], { cwd: dir, encoding: 'utf8' });
     assert.equal(status, 0, stderr);
-    return stdout;
+    const hidden = existsSync(join(dir, 'run/extensions')) ? readdirSync(join(dir, 'run/extensions')).sort() : [];
+    return [stdout, hidden];
   };
-  const files = () => readdirSync(join(dir, 'extensions')).sort();
-  write('extensions/canaveral-network_1.raw', 'damaged\n');
-  write('extensions/canaveral-network_2.raw', 'canaveral-network_2\n');
-  // The name must match the release inside, or systemd refuses the file.
-  write('extensions/canaveral-storage_2.raw', 'canaveral-storage_1\n');
-  write('extensions/canaveral-containerd_2.raw', 'damaged\n');
-  const warning = id => `canaveral-driver-packs: warning: ${id} is damaged and set aside\n`;
-  assert.equal(packs('--check'), warning('canaveral-network_1') + warning('canaveral-storage_2'));
-  const aside = ['canaveral-containerd_2.raw', 'canaveral-network_1.raw.damaged', 'canaveral-network_2.raw', 'canaveral-storage_2.raw.damaged'];
-  assert.deepEqual(files(), aside);
-  assert.equal(packs('--check'), '');
-  assert.deepEqual(files(), aside);
-
-  packs('--select');
-  assert.deepEqual(readdirSync(join(dir, 'run/sysupdate.d')).sort(), ['driver-network.feature.d', 'driver-storage.feature.d']);
-
-  // After a passing fault the pack gets its name back, unless a new copy has it.
-  write('extensions/canaveral-storage_2.raw.damaged', 'canaveral-storage_2\n');
-  write('extensions/canaveral-network_1.raw.damaged', 'canaveral-network_1\n');
-  write('extensions/canaveral-network_1.raw', 'canaveral-network_1\n');
-  assert.equal(packs('--check'), '');
-  assert.deepEqual(files(), ['canaveral-containerd_2.raw', 'canaveral-network_1.raw', 'canaveral-network_1.raw.damaged', 'canaveral-network_2.raw', 'canaveral-storage_2.raw']);
+  assert.deepEqual(check(), ['', []]);
+  pack('canaveral-network_2');
+  pack('canaveral-storage_2', 'canaveral-storage_X');
+  // Other releases and other add-ons are not this release's to judge.
+  pack('canaveral-network_1', 'damaged');
+  pack('canaveral-containerd_2', 'damaged');
+  const files = readdirSync(join(dir, 'extensions'));
+  assert.deepEqual(check(), ['canaveral-driver-packs: warning: canaveral-storage_2 is damaged and set aside\n',
+    ['canaveral-network_1', 'canaveral-storage_2']]);
+  // The files stay, so the next update still knows which packs to fetch.
+  assert.deepEqual(readdirSync(join(dir, 'extensions')), files);
+  pack('canaveral-storage_2');
+  assert.deepEqual(check(), ['', ['canaveral-network_1']]);
 });
 
 test('the core probe checks the installed role before blessing a boot', t => {

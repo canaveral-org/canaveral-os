@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync,
   rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { coreFiles, earlyFiles } from './core-files.mjs';
@@ -65,6 +66,7 @@ run('depmod', '-b', root, release);
 
 // 2. Driver packs, each a system extension for exactly this release.
 const report = { version, release, excludedDrivers: plan.excluded, packs: {} };
+const digests = [];
 const coreFirmware = selectFirmware(root, entries, release, plan.core);
 for (const [name, modules] of plan.packs) {
   const pack = join(work, name);
@@ -78,8 +80,11 @@ for (const [name, modules] of plan.packs) {
   writeFileSync(releaseFile, `ID=debian\nSYSEXT_LEVEL=${version}\nARCHITECTURE=${process.env.ARCHITECTURE}\n`);
   run('mkfs.erofs', '--quiet', '-zzstd,level=15', '-C65536', '-T0', '-U', 'clear', '--all-root',
     join(output, `${image}.raw`), pack);
+  digests.push(`${createHash('sha256').update(readFileSync(join(output, `${image}.raw`))).digest('hex')}  ${image}.raw\n`);
   report.packs[name] = { modules: modules.size, firmware: files.length, missingFirmware: firmware.missing };
 }
+// The sealed system partition says what an intact pack looks like.
+writeFileSync(inside('/usr/lib/canaveral-os/driver-packs.sha256'), digests.join(''));
 writeFileSync(inside('/usr/lib/os-release'), `SYSEXT_LEVEL=${version}\n`, { flag: 'a' });
 for (const modules of plan.packs.values()) {
   for (const module of modules) rmSync(inside(tree + module), { force: true });

@@ -16,7 +16,7 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 # cannot use them may lack its network, so it falls back. A release that already
 # worked has nothing to fall back to and stays up.
 for name in network storage wifi; do
-  for pack in /var/lib/extensions/canaveral-"$name"_*.raw*; do
+  for pack in /var/lib/extensions/canaveral-"$name"_*.raw; do
     [ -e "$pack" ] || continue
     [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
     if [ "$(/usr/lib/systemd/systemd-bless-boot status 2>/dev/null)" = indeterminate ]; then
