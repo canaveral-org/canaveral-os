@@ -37,12 +37,17 @@ test('the builder never brings packages that are newer than the snapshot', () =>
   assert.match(workflow, /\n {6}image: debian@sha256:[0-9a-f]{64}\n/);
 });
 
-test('the required check fails unless the image passed or was not needed', () => {
+test('the required check fails unless the image and its programs passed or were not needed', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/os.yaml', import.meta.url), 'utf8');
   const lines = /\n {8}run: \|\n((?: {10}.*\n?)+)$/.exec(workflow)[1];
-  const passes = (SOURCE, NEEDED, IMAGE) => spawnSync('bash', ['-e', '-c', lines], { env: { ...process.env, SOURCE, NEEDED, IMAGE } }).status === 0;
-  assert.ok(passes('success', 'true', 'success'));
-  assert.ok(passes('success', 'false', 'skipped'));
-  for (const result of [['failure', '', 'skipped'], ['success', 'true', 'failure'], ['success', 'true', 'cancelled'],
-    ['success', 'true', 'skipped'], ['success', '', 'skipped']]) assert.ok(!passes(...result), result.join());
+  const passes = (SOURCE, NEEDED, RUST, IMAGE) =>
+    spawnSync('bash', ['-e', '-c', lines], { env: { ...process.env, SOURCE, NEEDED, RUST, IMAGE } }).status === 0;
+  assert.ok(passes('success', 'true', 'success', 'success'));
+  assert.ok(passes('success', 'false', 'skipped', 'skipped'));
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.ok(!passes('success', 'true', 'success', result), `image ${result}`);
+    assert.ok(!passes('success', 'true', result, 'success'), `Rust ${result}`);
+  }
+  assert.ok(!passes('failure', '', 'skipped', 'skipped'));
+  assert.ok(!passes('success', '', 'skipped', 'skipped'));
 });

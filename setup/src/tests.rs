@@ -1,0 +1,418 @@
+//! A made-up machine, described by files as the kernel and udev do it.
+use crate::{
+    disks::{Disk, System},
+    install::{Step, Trouble},
+    keys::{hex, random, Medium},
+    link::{client, connect, public_of, ClientLink},
+    machine::Machine,
+    plan::{Data, Keep, New, Plan, Target},
+    serve::{Description, Host, Progress, Reply, Request, Setup, Stage},
+};
+use std::{
+    fs, io,
+    net::{SocketAddr, TcpListener, TcpStream},
+    os::unix::fs::symlink,
+    path::Path,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
+};
+use tempfile::TempDir;
+
+const SIZE: u64 = 20 << 30;
+
+struct Fake(TempDir);
+
+impl Fake {
+    /// A machine that started from the USB stick sda and has the disk nvme0n1.
+    fn new() -> Self {
+        let fake = Self(tempfile::tempdir().unwrap());
+        fake.disk("sda", "8:0", 32 << 30, "E:ID_SERIAL=stick_1\nE:ID_BUS=usb\n");
+        fake.partition("sda", "sda1", "8:1", 1, "system");
+        fake.disk("nvme0n1", "259:0", SIZE, "E:ID_SERIAL=DISK_1\nE:ID_MODEL=Fast_Disk\n");
+        fake.write(
+            "proc/self/mountinfo",
+            "22 1 8:1 / / ro shared:1 - erofs /dev/root ro\n24 22 0:5 / /dev rw - devtmpfs dev rw\n",
+        );
+        fake.write("proc/swaps", "Filename Type Size Used Priority\n");
+        fake.write("proc/meminfo", "MemTotal:        2048 kB\n");
+        fake.write("sys/class/dmi/id/product_uuid", "11111111-2222-3333-4444-555555555555\n");
+        fake.write("sys/firmware/efi/runtime", "");
+        fake
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.0.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn link(&self, path: &str, target: &str) {
+        let path = self.0.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&path);
+        symlink(self.0.path().join(target), path).unwrap();
+    }
+
+    fn device(&self, name: &str, directory: &str, number: &str, bytes: u64, udev: &str) {
+        self.write(&format!("{directory}/dev"), number);
+        self.write(&format!("{directory}/size"), &(bytes / 512).to_string());
+        self.write(&format!("run/udev/data/b{number}"), udev);
+        self.link(&format!("sys/class/block/{name}"), directory);
+        self.link(&format!("sys/dev/block/{number}"), directory);
+    }
+
+    fn disk(&self, name: &str, number: &str, bytes: u64, udev: &str) {
+        let directory = format!("sys/block/{name}");
+        self.device(name, &directory, number, bytes, udev);
+        self.write(&format!("{directory}/ro"), "0\n");
+        self.write(&format!("dev/{name}"), "");
+        fs::File::options().write(true).open(self.0.path().join("dev").join(name)).unwrap().set_len(bytes).unwrap();
+    }
+
+    fn partition(&self, disk: &str, name: &str, number: &str, index: u32, label: &str) {
+        let directory = format!("sys/block/{disk}/{name}");
+        self.device(name, &directory, number, 1 << 30, &format!("E:ID_PART_ENTRY_NAME={label}\nE:ID_FS_TYPE=ext4\n"));
+        self.write(&format!("{directory}/partition"), &index.to_string());
+    }
+
+    fn system(&self) -> System {
+        System::at(self.0.path())
+    }
+
+    fn refused(&self, name: &str) -> Option<String> {
+        self.system().disks().unwrap().into_iter().find(|disk| disk.name == name).unwrap().refused
+    }
+}
+
+#[test]
+fn describes_a_disk_by_what_its_hardware_says() {
+    let fake = Fake::new();
+    let disks = fake.system().disks().unwrap();
+    assert_eq!(disks.len(), 2);
+    let disk = &disks[0];
+    assert_eq!((disk.id.as_str(), disk.model.as_str(), disk.bytes), ("DISK_1", "Fast Disk", SIZE));
+    assert_eq!((disk.connection.as_str(), &disk.refused), ("NVMe", &None));
+    assert!(disk.contents.blank);
+
+    // A partition, or a table in the last sectors only, makes it no longer blank.
+    fake.partition("nvme0n1", "nvme0n1p2", "259:2", 2, r"My\x20files\x1b[31m");
+    let contents = fake.system().disks().unwrap()[0].contents.clone();
+    assert!(!contents.blank);
+    assert_eq!(contents.partitions[0].name, "My files[31m");
+    let digest = contents.digest;
+    use std::os::unix::fs::FileExt;
+    let device = fs::File::options().write(true).open(fake.0.path().join("dev/nvme0n1")).unwrap();
+    device.write_all_at(b"EFI PART", SIZE - 512).unwrap();
+    assert_ne!(fake.system().disks().unwrap()[0].contents.digest, digest);
+}
+
+#[test]
+fn never_offers_a_disk_that_is_in_use_or_unclear() {
+    let fake = Fake::new();
+    assert_eq!(fake.refused("sda").unwrap(), "this machine started from it");
+    assert_eq!(fake.refused("nvme0n1"), None);
+
+    // The system partition can be a mapped device, as with a verified system.
+    fake.write("sys/devices/dm-0/dev", "254:0");
+    fake.link("sys/devices/dm-0/slaves/sda1", "sys/block/sda/sda1");
+    fake.link("sys/dev/block/254:0", "sys/devices/dm-0");
+    fake.write("proc/self/mountinfo", "22 1 254:0 / / ro - erofs /dev/mapper/root ro\n");
+    assert_eq!(fake.refused("sda").unwrap(), "this machine started from it");
+
+    // A partition of the disk is mounted, used as swap, or part of an array.
+    fake.partition("nvme0n1", "nvme0n1p1", "259:1", 1, "data");
+    let mounts = "22 1 8:1 / / ro - erofs /dev/root ro\n30 22 259:1 / /mnt rw - ext4 /dev/nvme0n1p1 rw\n";
+    fake.write("proc/self/mountinfo", mounts);
+    assert_eq!(fake.refused("nvme0n1").unwrap(), "it is in use");
+    fake.write("proc/self/mountinfo", mounts.lines().next().unwrap());
+    assert_eq!(fake.refused("nvme0n1"), None);
+    fake.write("proc/swaps", "Filename Type\n/dev/nvme0n1p1 partition 1 0 -2\n");
+    assert_eq!(fake.refused("nvme0n1").unwrap(), "it is in use");
+    fake.write("proc/swaps", "Filename Type\n");
+    fake.write("sys/block/nvme0n1/nvme0n1p1/holders/md0", "");
+    assert_eq!(fake.refused("nvme0n1").unwrap(), "it is in use");
+    fs::remove_file(fake.0.path().join("sys/block/nvme0n1/nvme0n1p1/holders/md0")).unwrap();
+
+    fake.write("sys/block/nvme0n1/ro", "1");
+    assert_eq!(fake.refused("nvme0n1").unwrap(), "it is write-protected");
+
+    fake.disk("sdb", "8:16", SIZE, "");
+    assert!(fake.refused("sdb").unwrap().contains("no serial number"));
+    fake.disk("sdb", "8:16", SIZE, "E:ID_SERIAL=SAME\n");
+    assert_eq!(fake.refused("sdb"), None);
+    fake.disk("sdc", "8:32", SIZE, "E:ID_SERIAL=SAME\n");
+    for name in ["sdb", "sdc"] {
+        assert_eq!(fake.refused(name).unwrap(), "another disk has the same serial number");
+    }
+    fake.disk("sdd", "8:48", 4 << 30, "E:ID_SERIAL=SMALL\n");
+    assert!(fake.refused("sdd").unwrap().contains("smaller than 6 GB"));
+
+    // Without the list of mounts nothing is known to be safe.
+    fs::remove_file(fake.0.path().join("proc/self/mountinfo")).unwrap();
+    assert!(fake.system().disks().is_err());
+}
+
+#[test]
+fn keeps_only_the_driver_packs_that_run_a_device_here() {
+    let fake = Fake::new();
+    let packs = "network 8139too\nnetwork mii\nstorage st\nwifi iwl-mvm\nwifi mac80211\nwifi cfg80211\n";
+    assert_eq!(Machine::read(&fake.system(), packs).driver_packs, [""; 0]);
+
+    fake.link("sys/bus/pci/devices/0000:00:03.0/driver/module", "sys/module/8139too");
+    assert_eq!(Machine::read(&fake.system(), packs).driver_packs, ["network"]);
+
+    // The driver of the device can be in the core image and its helper in a pack.
+    fake.link("sys/bus/pci/devices/0000:00:03.0/driver/module", "sys/module/core_wifi");
+    fake.write("sys/module/iwl_mvm/holders/core_wifi", "");
+    assert_eq!(Machine::read(&fake.system(), packs).driver_packs, ["wifi"]);
+}
+
+/// A machine that notes what was installed on it.
+struct Noted {
+    fake: Fake,
+    installed: Mutex<Vec<String>>,
+    result: Result<Option<String>, Trouble>,
+    restarted: Mutex<mpsc::Sender<()>>,
+}
+
+impl Host for Noted {
+    fn look(&self) -> io::Result<(Machine, Vec<Disk>)> {
+        Ok((Machine::read(&self.fake.system(), ""), self.fake.system().disks()?))
+    }
+
+    fn install(
+        &self,
+        _: &Plan,
+        disk: &Disk,
+        _: &[String],
+        step: &mut dyn FnMut(Step),
+    ) -> Result<Option<String>, Trouble> {
+        step(Step::Writing);
+        self.installed.lock().unwrap().push(disk.name.clone());
+        self.result.clone()
+    }
+
+    fn restart(&self) {
+        self.restarted.lock().unwrap().send(()).unwrap();
+    }
+}
+
+fn new() -> New {
+    New { name: "node-1".into(), join: Some("cnv1.abc".into()), operator_keys: vec![], recovery_key: None, track: None }
+}
+
+const RECOVERY_KEY: &str = "cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv";
+
+struct Lab {
+    setup: Arc<Setup<Noted>>,
+    operator: String,
+    address: SocketAddr,
+    restarted: mpsc::Receiver<()>,
+}
+
+impl Lab {
+    fn new(result: Result<Option<String>, Trouble>) -> Self {
+        let operator = hex(&random::<32>());
+        let medium = Medium {
+            version: 1,
+            id: hex(&random::<16>()),
+            operator: public_of(&operator).unwrap(),
+            key: hex(&random::<32>()),
+        };
+        let (sender, restarted) = mpsc::channel();
+        let host = Noted { fake: Fake::new(), installed: Mutex::default(), result, restarted: Mutex::new(sender) };
+        let setup = Setup::new(host, medium, hex(&random::<16>()), "7".into());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let there = setup.clone();
+        std::thread::spawn(move || there.listen(&listener));
+        Self { setup, operator, address, restarted }
+    }
+
+    fn link(&self) -> ClientLink {
+        let config = client(&self.operator, &public_of(&self.setup.medium.key).unwrap()).unwrap();
+        connect(config, TcpStream::connect(self.address).unwrap()).unwrap()
+    }
+
+    fn look(&self) -> Description {
+        let mut link = self.link();
+        link.send(&Request::Describe).unwrap();
+        match link.receive().unwrap().unwrap() {
+            Reply::Description(description) => *description,
+            _ => panic!("not a description"),
+        }
+    }
+
+    fn plan(&self) -> Plan {
+        let seen = self.look();
+        let disk = seen.disks.iter().find(|disk| disk.name == "nvme0n1").unwrap();
+        Plan {
+            start: seen.start,
+            machine: seen.identity,
+            disk: Target {
+                id: disk.id.clone(),
+                bytes: disk.bytes,
+                contents: disk.contents.digest.clone(),
+                erase: false,
+            },
+            release: seen.release,
+            data: Data::New(new()),
+        }
+    }
+
+    /// Asks for an installation and returns how it ended.
+    fn install(&self, plan: Plan) -> Progress {
+        let mut link = self.link();
+        link.send(&Request::Install { plan: Box::new(plan) }).unwrap();
+        loop {
+            match link.receive().unwrap().unwrap() {
+                Reply::Progress(progress) if progress.stage.is_busy() => {}
+                Reply::Progress(progress) => return progress,
+                _ => panic!("not a progress"),
+            }
+        }
+    }
+
+    fn installed(&self) -> Vec<String> {
+        self.setup.host.installed.lock().unwrap().clone()
+    }
+
+    fn file(&self, path: &str) -> std::path::PathBuf {
+        Path::new(self.setup.host.fake.0.path()).join(path)
+    }
+}
+
+#[test]
+fn installs_the_approved_disk_and_restarts() {
+    let lab = Lab::new(Ok(None));
+    let plan = lab.plan();
+    assert_eq!(lab.install(plan.clone()).stage, Stage::Restarting);
+    assert_eq!(lab.installed(), ["nvme0n1"]);
+    // Asking again must not write again.
+    assert_eq!(lab.install(plan).stage, Stage::Restarting);
+    lab.restarted.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(lab.installed().len(), 1);
+}
+
+#[test]
+fn anything_that_changed_since_the_approval_stops_before_the_first_write() {
+    let lab = Lab::new(Ok(None));
+    let approved = lab.plan();
+    let refused = |plan: Plan, code: &str| {
+        let end = lab.install(plan);
+        assert_eq!((end.stage, end.problem.unwrap().code.as_str()), (Stage::Refused, code));
+    };
+    refused(Plan { start: "0".repeat(32), ..approved.clone() }, "restarted");
+    refused(Plan { machine: "0".repeat(64), ..approved.clone() }, "machine_changed");
+    refused(Plan { release: "8".into(), ..approved.clone() }, "other_release");
+    let with = |new: New| Plan { data: Data::New(new), ..approved.clone() };
+    refused(with(New { name: "a b".into(), ..new() }), "bad_name");
+    refused(with(New { name: "x\nY=1".into(), ..new() }), "bad_name");
+    refused(with(New { join: Some("cnv1.a b".into()), ..new() }), "bad_join_code");
+    refused(with(New { operator_keys: vec!["ssh-ed25519 AAAA me".into()], ..new() }), "bad_operator_key");
+    refused(with(New { recovery_key: Some(RECOVERY_KEY.into()), ..new() }), "no_tpm");
+    refused(Plan { data: Data::Keep(Keep { recovery_keys: vec![] }), ..approved.clone() }, "nothing_to_keep");
+    let other = |change: fn(&mut Target)| {
+        let mut plan = approved.clone();
+        change(&mut plan.disk);
+        plan
+    };
+    refused(other(|disk| disk.id = "stick_1".into()), "disk_refused");
+    refused(other(|disk| disk.id = String::new()), "disk_missing");
+    refused(other(|disk| disk.id = "nvme0n1".into()), "disk_missing");
+    refused(other(|disk| disk.bytes += 512), "disk_changed");
+
+    // Somebody writes to the disk between the approval and the installation.
+    fs::write(lab.file("sys/block/nvme0n1/size"), (SIZE / 512).to_string()).unwrap();
+    use std::os::unix::fs::FileExt;
+    fs::File::options().write(true).open(lab.file("dev/nvme0n1")).unwrap().write_all_at(b"x", 0).unwrap();
+    refused(approved, "disk_changed");
+    // Looking again is not enough, because now there is something to lose.
+    refused(lab.plan(), "not_erased");
+    assert_eq!(lab.installed(), [""; 0]);
+
+    let mut plan = lab.plan();
+    plan.disk.erase = true;
+    assert_eq!(lab.install(plan).stage, Stage::Restarting);
+    assert_eq!(lab.installed(), ["nvme0n1"]);
+}
+
+#[test]
+fn a_machine_with_a_security_chip_is_never_left_unencrypted() {
+    let lab = Lab::new(Ok(None));
+    lab.setup.host.fake.write("sys/class/tpmrm/tpmrm0/dev", "");
+    lab.setup.host.fake.write("sys/class/tpm/tpm0/pcr-sha256/7", "");
+    let with = |key: Option<&str>| {
+        lab.install(Plan { data: Data::New(New { recovery_key: key.map(str::to_owned), ..new() }), ..lab.plan() })
+    };
+    assert_eq!(with(None).problem.unwrap().code, "no_recovery_key");
+    assert_eq!(with(Some("cbdefghi")).problem.unwrap().code, "bad_recovery_key");
+    assert_eq!(with(Some(RECOVERY_KEY)).stage, Stage::Restarting);
+}
+
+#[test]
+fn only_a_disk_that_holds_a_machine_and_nothing_else_can_keep_its_data() {
+    let lab = Lab::new(Ok(None));
+    let fake = &lab.setup.host.fake;
+    let state = || lab.look().disks.into_iter().find(|disk| disk.name == "nvme0n1").unwrap().state;
+    let keep = |keys: &[&str]| {
+        let keep = Keep { recovery_keys: keys.iter().map(|&key| key.to_owned()).collect() };
+        lab.install(Plan { data: Data::Keep(keep), ..lab.plan() })
+    };
+    assert_eq!(state(), None);
+    for (index, label) in ["esp", "canaveral_7", "canaveral-verity_7", "_empty", "_empty"].iter().enumerate() {
+        let index = index as u32 + 1;
+        fake.partition("nvme0n1", &format!("nvme0n1p{index}"), &format!("259:{index}"), index, label);
+    }
+    assert_eq!(state(), None);
+    fake.partition("nvme0n1", "nvme0n1p6", "259:6", 6, "canaveral-var");
+    assert!(!state().unwrap().encrypted);
+    fake.partition("nvme0n1", "nvme0n1p7", "259:7", 7, "photos");
+    assert_eq!(state(), None);
+    assert_eq!(keep(&[]).problem.unwrap().code, "nothing_to_keep");
+    fs::remove_dir_all(lab.file("sys/block/nvme0n1/nvme0n1p7")).unwrap();
+
+    fake.write("run/udev/data/b259:6", "E:ID_PART_ENTRY_NAME=canaveral-var\nE:ID_FS_TYPE=crypto_LUKS\n");
+    assert!(state().unwrap().encrypted);
+    assert_eq!(keep(&[]).problem.unwrap().code, "no_recovery_key");
+    assert_eq!(keep(&["x"]).problem.unwrap().code, "bad_recovery_key");
+    assert_eq!(keep(&[RECOVERY_KEY]).problem.unwrap().code, "no_tpm");
+    fake.write("sys/class/tpmrm/tpmrm0/dev", "");
+    fake.write("sys/class/tpm/tpm0/pcr-sha256/7", "");
+    // An order to erase does not become one to keep, and the other way around.
+    let mut both = Plan { data: Data::Keep(Keep { recovery_keys: vec![RECOVERY_KEY.into()] }), ..lab.plan() };
+    both.disk.erase = true;
+    assert_eq!(lab.install(both).problem.unwrap().code, "nothing_to_keep");
+    assert_eq!(lab.installed(), [""; 0]);
+    assert_eq!(keep(&[RECOVERY_KEY]).stage, Stage::Restarting);
+}
+
+#[test]
+fn a_refusal_just_before_the_first_write_is_no_failure() {
+    let problem = crate::plan::refusal("wrong_recovery_key", "No.");
+    let lab = Lab::new(Err(Trouble::Refused(problem.clone())));
+    let end = lab.install(lab.plan());
+    assert_eq!((end.stage, end.problem), (Stage::Refused, Some(problem)));
+}
+
+#[test]
+fn a_failed_installation_says_so_and_does_not_restart() {
+    let lab = Lab::new(Err("the disk is broken".into()));
+    let end = lab.install(lab.plan());
+    assert_eq!(end.stage, Stage::Failed);
+    assert!(end.problem.unwrap().message.contains("the disk is broken"));
+    assert_eq!(lab.look().progress.stage, Stage::Failed);
+    assert!(lab.restarted.recv_timeout(Duration::from_secs(4)).is_err());
+}
+
+#[test]
+fn a_plan_with_something_this_medium_does_not_know_is_not_carried_out() {
+    let lab = Lab::new(Ok(None));
+    let mut request = serde_json::to_value(Request::Install { plan: Box::new(lab.plan()) }).unwrap();
+    request["plan"]["data"]["new"]["keepData"] = true.into();
+    let mut link = lab.link();
+    link.send(&request).unwrap();
+    assert!(!matches!(link.receive::<Reply>(), Ok(Some(_))));
+    assert_eq!(lab.look().progress.stage, Stage::Waiting);
+    assert_eq!(lab.installed(), [""; 0]);
+}
