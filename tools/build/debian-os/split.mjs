@@ -127,6 +127,13 @@ After=systemd-modules-load.service
 OnFailure=emergency.target
 OnFailureJobMode=replace-irreversibly
 `);
+// When the system on the disk cannot start, systemd gives whoever is at the
+// machine a shell as root instead. One damaged block is enough for that. So
+// start it here first, only to say its version. What the kernel reads for that
+// stays in memory, and after that the real start cannot fail in this way.
+early('usr/lib/systemd/system/initrd-switch-root.service.d/check.conf', `[Service]
+ExecStartPre=/usr/sbin/chroot /sysroot /usr/lib/systemd/systemd --version
+`);
 mkdirSync(join(artifacts, 'io.mkosi.initrd'), { recursive: true });
 execFileSync('sh', ['-euc', `cd "$1"; find . -mindepth 1 -print0 | LC_ALL=C sort -z |
   cpio --create --null --format=newc --reproducible --renumber-inodes --owner=0:0 --quiet > "$2/core.cpio"
