@@ -1,0 +1,48 @@
+[Unit]
+Description=Answer operators who reach this machine without its cluster
+# Whoever keeps connecting cannot turn it off by making it fail.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/canaveral-core/canaverald --machine-direct
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+# An account of its own that owns nothing. The group opens the socket that
+# canaverald also uses, with its fixed list of requests.
+DynamicUser=yes
+Group=canaveral-core
+LoadCredential=machine-id:/var/lib/canaveral-os/machine-id
+LoadCredential=machine-key:/var/lib/canaveral-os/machine-key
+LoadCredential=operator-keys:/var/lib/canaveral-os/operator-keys
+Restart=on-failure
+RestartSec=5s
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/canaveral-core
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+# It answers on the socket that it got, and connects only to local ones.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+LimitCORE=0
+MemoryMax=64M
+TasksMax=16

@@ -1,0 +1,13 @@
+[Unit]
+Description=Operators who reach this machine without its cluster
+# Only a machine that was installed with the key of an operator listens.
+ConditionPathExists=/usr/lib/canaveral-core/canaverald
+ConditionPathExists=/var/lib/canaveral-os/operator-keys
+
+[Socket]
+ListenStream=7392
+# One process answers everybody, so that it can drop those who show no key.
+Accept=no
+
+[Install]
+WantedBy=sockets.target
