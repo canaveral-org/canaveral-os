@@ -309,8 +309,9 @@ if changed; then
   look_again
 fi
 if [ "$older" = true ]; then
-  prefer "$next"
+  # In this order, so that a power cut in between gives it no second round of tries.
   forget_older
+  prefer "$next"
 fi
 sync
 restart "Release $next is installed and starts at the next restart."
