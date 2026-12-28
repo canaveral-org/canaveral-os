@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -1335,7 +1335,8 @@ test('default Ethernet DHCPv4 identity survives a transient machine ID', () => {
 function checkedRoot(write) {
   write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") cat mounted ;; *) echo 254:0 ;; esac\n', 0o755);
   write('mounted', './dev/canaveral/state\n');
-  write('dev/canaveral/state');
+  const opened = write('dev/canaveral/state');
+  symlinkSync(opened, write('dev/mapper/other').replace('other', 'canaveral-state'));
   write('run/encrypted', 'yes\n');
   write('sys/dev/block/254:0/uevent', 'DEVNAME=dm-0\n');
   write('sys/dev/block/254:0/slaves/sda2/uevent', 'DEVNAME=sda2\nPARTNAME=canaveral_2\n');
@@ -1353,7 +1354,7 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replaceAll('/run/canaveral-os', './run')
     .replaceAll('>/dev/console', '>&1')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
-    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/'));
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/'));
   const checked = checkedRoot(write);
   const boot = file => {
     rmSync(join(dir, 'boot'), { recursive: true, force: true });
@@ -1366,6 +1367,10 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   write('mounted', './dev/dm-0\n');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: /var is not the state partition\n']);
   write('mounted', './dev/canaveral/state\n');
+  // A partition of somebody else took the name while the encrypted data is open.
+  renameSync(join(dir, 'dev/mapper/canaveral-state'), join(dir, 'dev/mapper/away'));
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: /var is not the encrypted data\n']);
+  renameSync(join(dir, 'dev/mapper/away'), join(dir, 'dev/mapper/canaveral-state'));
   write('run/encrypted', 'no\n');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, 'canaveral-health: warning: the data of this machine is not encrypted\n' + ok]);
   write('run/encrypted', 'yes\n');
@@ -1517,7 +1522,7 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('/run/canaveral-os', './run')
     .replace('/usr/lib/canaveral-os/break-health', './break-health')
     .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
-    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/');
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/');
   write('health', probe);
   checkedRoot(write);
   write('seq', '#!/bin/sh\necho 1\n', 0o755);

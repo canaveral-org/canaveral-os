@@ -30,10 +30,15 @@ findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
 # / lies on a device that checks the slot. The kernel lists the partitions below it.
 root=/sys/dev/block/$(findmnt -rn -o MAJ:MIN /)
 grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
-[ "$(findmnt -rn -o SOURCE /var)" -ef /dev/canaveral/state ] || fail "/var is not the state partition"
+var=$(findmnt -rn -o SOURCE /var)
+encrypted=$(cat /run/canaveral-os/encrypted)
+[ "$var" -ef /dev/canaveral/state ] || fail "/var is not the state partition"
+[ "$encrypted" != yes ] || [ "$var" -ef /dev/mapper/canaveral-state ] || fail "/var is not the encrypted data"
+# The installer itself can be damaged, so the partition with its settings counts too.
+is_medium() { [ -e /usr/lib/canaveral-setup/canaveral-setup ] || [ -e /dev/canaveral/canaveral-medium ]; }
 warning=
 warn() { warning=${warning:+$warning, and }$1; say "warning: $1$2"; }
-[ -e /usr/lib/canaveral-setup/canaveral-setup ] || [ "$(cat /run/canaveral-os/encrypted)" = yes ] ||
+is_medium || [ "$encrypted" = yes ] ||
   warn "the data of this machine is not encrypted" ""
 # The lab builds a release that has to fail.
 # shellcheck source=/dev/null
@@ -72,7 +77,7 @@ core_healthy() {
 }
 
 # The install medium holds canaverald for the machines it installs.
-[ ! -e /usr/lib/canaveral-setup/canaveral-setup ] || CANAVERAL_HEALTH_CORE=0
+! is_medium || CANAVERAL_HEALTH_CORE=0
 
 # An image that ships canaverald sets CANAVERAL_HEALTH_CORE=1 in a drop-in.
 detail=

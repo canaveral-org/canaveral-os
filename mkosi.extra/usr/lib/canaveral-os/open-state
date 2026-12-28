@@ -45,6 +45,9 @@ if [ -e /dev/tpmrm0 ] && [ -e "$register" ]; then
     *) stop 'canaveral: the security chip of this machine does not work, so it does not start.' \
       '  If this stays, turn the chip (TPM) off in the settings of the firmware.' ;;
   esac
+elif [ ! -e /dev/tpmrm0 ] && [ -e /sys/firmware/acpi/tables/TPM2 ]; then
+  # Only without encryption, which would have needed the chip already.
+  echo 'canaveral: warning: the security chip of this machine does not answer, so this start did not close it' >/dev/console
 fi
 
 mkdir -p /run/canaveral-os

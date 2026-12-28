@@ -39,6 +39,17 @@ encrypted() {
   printf '%s\n' "$out"
   expect "the machine says that its data is encrypted" "$out" '^yes$'
   expect "the partition is encrypted" "$out" '^crypto_LUKS$'
+  expect "the machine uses what is in it" "$out" '^/dev/mapper/canaveral-state ext4$'
+}
+# A disk of somebody who knows the ids of the target. It passes for the disk that
+# the machine started from, and has a partition with the name of the opened data.
+decoy() {
+  _table=$(sfdisk -J "$dir/target.raw")
+  _of() { echo "$_table" | jq -r --arg name "$1" ".partitiontable.partitions[] | select(.name == \$name) | .$2"; }
+  truncate -s 256M "$dir/decoy.raw"
+  printf '%s\n' 'label: gpt' "size=32M, type=$(_of esp type), uuid=$(_of esp uuid), name=boot" \
+    "size=32M, type=$(_of canaveral_1 type), name=decoy" 'size=128M, type=L, name=state' | sfdisk -q "$dir/decoy.raw"
+  mkfs.ext4 -q -E "offset=$(($(sfdisk -J "$dir/decoy.raw" | jq '.partitiontable.partitions[2].start') * 512))" "$dir/decoy.raw" 128M
 }
 encrypted
 run "echo '$secret' > /var/lib/canaveral-marker && sync" || die "cannot write to the data"
@@ -51,9 +62,15 @@ echo "ok: after the start the chip gives nobody the key"
 turn_off
 # Without the medium, which the firmware of this machine always starts first.
 mv "$dir/stick.raw" "$dir/stick.away"
+decoy
 off=$(log_size "$node")
-machine_start; booted 1 "$off"
+machine_start -drive "if=none,id=decoy,format=raw,file=$dir/decoy.raw" -device usb-storage,drive=decoy,serial=DECOY
+booted 1 "$off"
 encrypted
+run "test -b /dev/canaveral/decoy" || die "the disk of somebody else does not pass for the one of this machine, so it proves nothing"
+run "udevadm trigger --settle --action=change /dev/disk/by-partlabel/state && test /dev/canaveral/state -ef /dev/mapper/canaveral-state" ||
+  die "a partition of somebody else takes the name of the opened data"
+echo "ok: a partition of somebody else cannot take the place of the opened data"
 expect "the data is still there" "$(run "cat /var/lib/canaveral-marker")" "$secret"
 if grep -a -q -F -f "$dir/recovery-key" "$dir/serial.log" ||
   run "journalctl --no-pager | grep -q -F '$(cat "$dir/recovery-key")'"; then die "the recovery key is in a log"; fi

@@ -5,7 +5,9 @@
 ACTION=="remove", GOTO="canaveral_disk_end"
 SUBSYSTEM!="block", GOTO="canaveral_disk_end"
 # The encrypted data, after canaveral-state.service opened the partition below.
-ENV{DM_NAME}=="canaveral-state", SYMLINK+="canaveral/state"
+# Somebody can plug in a disk with any ids and names at any moment. Without the
+# priority its partition could take this name while the data is open.
+ENV{DM_NAME}=="canaveral-state", SYMLINK+="canaveral/state", OPTIONS+="link_priority=100"
 ENV{DEVTYPE}!="partition", GOTO="canaveral_disk_end"
 ENV{ID_PART_ENTRY_NAME}=="", GOTO="canaveral_disk_end"
 
