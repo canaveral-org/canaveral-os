@@ -3,7 +3,7 @@
 # Usage: image-scope.sh BASE
 # Anything that is not known to be harmless counts.
 set -eu
-changed=$(git diff --name-only --no-renames "$1" HEAD)
+changed=$(git -c core.quotePath=false diff --name-only --no-renames "$1" HEAD)
 image=false
 while IFS= read -r path; do
   case $path in

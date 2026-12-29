@@ -72,7 +72,7 @@ function changed({ os, canaveral }, coreCommit, work) {
   run('git', 'clone', '--quiet', '--bare', '--filter=blob:none', '--single-branch', '--branch', 'main', `https://github.com/${core}.git`, clone);
   let paths;
   try {
-    paths = run('git', '-C', clone, 'diff', '--name-only', '--no-renames', canaveral.commit, coreCommit).split('\n').filter(Boolean);
+    paths = run('git', '-C', clone, '-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', canaveral.commit, coreCommit).split('\n').filter(Boolean);
   } catch { return 'Canaveral no longer has the commit of the newest build'; }
   return reachesDaemon(paths) ? 'Canaveral changed' : null;
 }
