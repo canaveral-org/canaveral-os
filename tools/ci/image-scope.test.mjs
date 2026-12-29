@@ -25,9 +25,10 @@ test('only changes that cannot reach an image skip the image build', t => {
     return execFileSync('sh', [script, 'HEAD^1'], { cwd: repository, encoding: 'utf8' }).trim();
   };
   assert.equal(scope('README.md', 'tools/build/debian-os.test.mjs'), 'image=false');
+  assert.equal(scope('CONTRIBUTING.md', 'docs/releases.md', 'docs/a/map.svg', '.github/pull_request_template.md'), 'image=false');
   assert.equal(scope('README.md', 'lab/lib.sh'), 'image=true');
   for (const path of ['mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health', 'tools/build/debian-os/drivers.mjs',
-    '.github/workflows/os.yaml', 'something/new', 'mkosi.extra/usr/lib/a.test.mjs', 'a name with spaces']) assert.equal(scope(path), 'image=true', path);
+    '.github/workflows/os.yaml', 'something/new', 'mkosi.extra/usr/lib/a.test.mjs', 'mkosi.extra/usr/share/notes.md', 'new.conf', 'a name with spaces']) assert.equal(scope(path), 'image=true', path);
   // An unknown base must stop the check instead of skipping the image.
   assert.notEqual(spawnSync('sh', [script, 'missing'], { cwd: repository }).status, 0);
 });

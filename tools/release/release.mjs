@@ -146,6 +146,16 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     return JSON.parse(readFileSync(join(at, name), 'utf8'));
   }
 
+  // GitHub does not give the checksum of every file.
+  async function contents(folder, name, { sha256 }) {
+    if (sha256) return sha256;
+    const at = temporary();
+    store.download(folder, [name], at);
+    const found = await digest(join(at, name));
+    rmSync(at, { recursive: true });
+    return found;
+  }
+
   async function update(track, now, next, { version, candidate, from, failed } = {}) {
     const { folder } = now;
     const there = now.there ?? new Map();
@@ -169,12 +179,16 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
 
     // First the files, then the list that names them, and only then away with
     // what no list names any more.
-    const missing = added.map(([file, sha256]) => ({ name: fileName(track, version, file), sha256 }))
-      .filter(({ name, sha256 }) => !whole(there.get(name)) || there.get(name).sha256 !== sha256);
-    // Somebody can have such a file already, so this version stays what it is.
-    const other = missing.find(({ name }) => whole(there.get(name)) && there.get(name).sha256);
-    if (other) throw new Error(`${folder} already has another ${other.name}. Start a new run, which gets a new version`);
-    for (const { name } of missing) {
+    const missing = [];
+    for (const [file, sha256] of added) {
+      const name = fileName(track, version, file);
+      if (!whole(there.get(name))) { missing.push(name); continue; }
+      // Somebody can have this file already, so this version stays what it is.
+      if (await contents(folder, name, there.get(name)) !== sha256) {
+        throw new Error(`${folder} already has another ${name}. Start a new run, which gets a new version`);
+      }
+    }
+    for (const name of missing) {
       if (there.has(name)) store.remove(folder, name);
       store.upload(folder, [join(stage, name)]);
     }

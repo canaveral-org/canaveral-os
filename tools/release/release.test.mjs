@@ -260,8 +260,8 @@ both('the first publication can stop at any moment too', async shop => {
   }
 });
 
-test('a second run of one job cannot replace a file that somebody can have', async t => {
-  const { root, store, as, candidate, listed } = workshop(t, 'github');
+// The directory gives no checksums, as GitHub does for some files.
+both('a second run of one job cannot replace a file that somebody can have', async ({ root, store, as, candidate, listed }) => {
   const version = '20261228.1.1', name = fileName('dev', version, 'root-arm64.raw');
   const first = await candidate(version);
   store.create('dev-1');
