@@ -876,7 +876,7 @@ test('ordinary arm64 builds enforce separate plain and daemon size limits withou
   writeFileSync(boot, bootFile(0xaa64, initrd));
   const daemon = write('canaverald', 'daemon', 0o755);
   write('core/src/apps/daemon/install/fixtures/canaveral-core.service', '[Service]\n');
-  for (const [binary, limit] of [['', 84_000_000], [daemon, 104_000_000]]) {
+  for (const [binary, limit] of [['', 84_000_000], [daemon, 111_000_000]]) {
     const root = rootSlot();
     const blocks = Math.floor((limit - 4096) / 4096);
     root.writeUInt32LE(blocks, 1060);
