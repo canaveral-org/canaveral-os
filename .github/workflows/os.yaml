@@ -30,7 +30,7 @@ jobs:
         id: scope
         run: sh tools/ci/image-scope.sh HEAD^1 >> "$GITHUB_OUTPUT"
 
-  # The installer, with the compiler of the image.
+  # The installer and the connection screen, with the compiler of the image.
   rust:
     needs: source
     if: needs.source.outputs.image == 'true'
@@ -47,11 +47,10 @@ jobs:
           sh tools/ci/use-snapshot.sh
           apt-get install -y -qq --no-install-recommends ca-certificates cargo rustfmt rust-clippy gcc libc6-dev >/dev/null
       - name: Check the format, the lint and the tests
-        working-directory: setup
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          for crate in setup connection; do
+            (cd "$crate"; cargo fmt --check; cargo clippy --locked --all-targets -- -D warnings; cargo test --locked)
+          done
 
   image:
     needs: source
@@ -66,6 +65,7 @@ jobs:
           # A machine takes these decisions in the same way on arm64.
           - { arch: x86-64, trial: signing, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           - { arch: x86-64, trial: setup, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: connection, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf hostapd iw }
           - { arch: x86-64, trial: encryption, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf swtpm cryptsetup-bin }
           - { arch: x86-64, trial: updates, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
     name: ${{ matrix.trial }} (${{ matrix.arch }})
@@ -98,7 +98,7 @@ jobs:
         if: contains('scenario signing updates', matrix.trial)
         run: sh lab/build.sh 2
       - name: Make the install medium
-        if: contains('setup encryption', matrix.trial)
+        if: contains('setup connection encryption', matrix.trial)
         run: sh lab/medium.sh 1
       - name: Install, update, fail an update and roll back
         if: matrix.trial == 'scenario'
@@ -116,6 +116,11 @@ jobs:
         run: |
           sh lab/setup-scenario.sh
           sh lab/power-scenario.sh
+      - name: Set up the connection with only a keyboard
+        if: matrix.trial == 'connection'
+        run: |
+          sh lab/connection-scenario.sh cable
+          sh lab/connection-scenario.sh wifi
       - name: Encrypt the data with a security chip, and cut the power
         if: matrix.trial == 'encryption'
         run: |

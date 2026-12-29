@@ -1,0 +1,11 @@
+# Until somebody chooses a network on the screen, there is none to connect to.
+[Match]
+Type=wlan
+Kind=!*
+
+[Network]
+DHCP=yes
+IgnoreCarrierLoss=5s
+
+[DHCPv4]
+ClientIdentifier=mac

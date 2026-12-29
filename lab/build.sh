@@ -53,17 +53,20 @@ is_x86() {
     if (!isTargetElf(process.argv[1], 62)) process.exit(1); // EM_X86_64
   ' "$1")
 }
-# The programs of this repository, without libraries of their own. Naming the
-# target keeps that away from what cargo itself runs on the builder.
+# The programs of this repository. Without libraries of its own the connection
+# screen can be the only program that it may run. Naming the target keeps that
+# away from what cargo itself runs on the builder.
 rust=$(uname -m | sed 's/^arm64$/aarch64/')-unknown-linux-gnu
 compile() {
   RUSTFLAGS='-C target-feature=+crt-static' cargo build --quiet --release --locked --target "$rust" \
     --manifest-path "$src/$1/Cargo.toml" --target-dir "$work/$1"
 }
+connection=${CANAVERAL_OS_CONNECTION:-$work/connection/$rust/release/canaveral-connection}
 setup=${CANAVERAL_OS_SETUP:-$work/setup/$rust/release/canaveral-setup}
+[ -n "${CANAVERAL_OS_CONNECTION:-}" ] || compile connection
 [ -n "${CANAVERAL_OS_SETUP:-}" ] || compile setup
-if [ "$target" = x86-64 ] && ! is_x86 "$setup"; then
-  echo "Set CANAVERAL_OS_SETUP to a canaveral-setup for x86-64" >&2
+if [ "$target" = x86-64 ] && ! { is_x86 "$connection" && is_x86 "$setup"; }; then
+  echo "Set CANAVERAL_OS_CONNECTION and CANAVERAL_OS_SETUP to a canaveral-connection and a canaveral-setup for x86-64" >&2
   exit 2
 fi
 daemon=${CANAVERAL_OS_DAEMON:-}
@@ -92,7 +95,10 @@ install -m 0755 "$src/lab/capture-inventory.sh" "$work/tree/mkosi.postinst.d/60-
 mkdir -p "$work/tree/mkosi.finalize.d"
 install -m 0755 "$src/lab/split-core.sh" "$work/tree/mkosi.finalize.d/45-split-core"
 install -m 0755 "$src/lab/omit-root-kernel.sh" "$work/tree/mkosi.finalize.d/50-omit-kernel"
+mkdir -p "$work/tree/mkosi.extra/usr/lib/canaveral-os"
+install -m 0755 "$connection" "$work/tree/mkosi.extra/usr/lib/canaveral-os/canaveral-connection"
 licenses() { node "$src/tools/build/rust-licenses.mjs" "$src/$1" "$rust"; }
+licenses connection > "$work/tree/mkosi.extra/usr/lib/canaveral-os/canaveral-connection.licenses"
 mkdir -p "$work/tree/mkosi.setup"
 install -m 0755 "$setup" "$work/tree/mkosi.setup/canaveral-setup"
 licenses setup > "$work/tree/mkosi.setup/canaveral-setup.licenses"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Requests of the connection screen
+
+[Socket]
+ListenStream=/run/canaveral-connection.sock
+SocketUser=canaveral-screen
+SocketMode=0600
+Accept=yes
+# The screen has one. A new screen can start before the old one is done.
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

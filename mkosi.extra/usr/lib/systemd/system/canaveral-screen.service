@@ -1,0 +1,55 @@
+[Unit]
+Description=Screen that sets up the connection of this machine
+# Without a screen there is nothing to show it on.
+ConditionPathExists=/dev/tty1
+Requires=canaveral-connection.socket
+After=canaveral-connection.socket
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/canaveral-os/canaveral-connection screen
+Restart=always
+RestartSec=1s
+User=canaveral-screen
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+# Whoever breaks out of this program finds nothing to run, read or talk to.
+NoExecPaths=/
+ExecPaths=/usr/lib/canaveral-os/canaveral-connection
+InaccessiblePaths=-/etc/canaveral-core -/var -/efi -/boot
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateIPC=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tty1 rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=32M
+TasksMax=4
+
+[Install]
+WantedBy=multi-user.target

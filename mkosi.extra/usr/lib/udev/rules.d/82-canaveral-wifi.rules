@@ -1,0 +1,1 @@
+ACTION!="remove", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", ENV{SYSTEMD_WANTS}+="canaveral-wifi@$name.service"
