@@ -257,9 +257,12 @@ damaged() {
   network_start damaged.efi
   node_wait "$node" "canaveral-health: " 0 "$boot_limit" || die "the machine says nothing about its health"
   rm "$releases/1/damaged.efi"
-  # The kernel complains at the same moment, and then its message can land in
+  # The kernel complains at the same moment, and then its messages can land in
   # the middle of this line. This puts the two halves together again.
-  said=$(node_log "$node" 0 | awk '{ if (match($0, /.\[ *[0-9]+\.[0-9]+\] /)) printf "%s", substr($0, 1, RSTART); else print }')
+  said=$(node_log "$node" 0 | awk '
+    match($0, /.\[ *[0-9]+\.[0-9]+\] /) { printf "%s", substr($0, 1, RSTART); cut = 1; next }
+    cut && /^\[ *[0-9]+\.[0-9]+\] / { next }
+    { cut = 0; print }')
   expect "it notices the damage" "$said" 'canaveral-health: FAIL: the system partition is damaged or was changed'
 }
 
