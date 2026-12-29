@@ -1,5 +1,5 @@
 use canaveral_connection::{
-    answer,
+    answer, change,
     screen::Screen,
     terminal::{keys, take_over, unlock},
     Answer, Request,
@@ -22,8 +22,10 @@ fn main() -> ExitCode {
         ["screen"] => show(),
         ["answer"] => answer::serve(io::stdin(), io::stdout()),
         ["restore"] => answer::restore(),
+        ["change"] => change::serve(io::stdin(), io::stdout()),
+        ["clean-up"] => change::clean_up(),
         ["wifi", adapter] => answer::wifi(adapter),
-        _ => Err(io::Error::other("use screen, answer, restore or wifi ADAPTER")),
+        _ => Err(io::Error::other("use screen, answer, restore, change, clean-up or wifi ADAPTER")),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
