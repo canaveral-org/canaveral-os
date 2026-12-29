@@ -7,7 +7,7 @@
 # for the settings that `canaveral` writes on each medium.
 set -eu
 version=${1:-}
-case $version in ''|*[!A-Za-z0-9-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
+case $version in ''|.*|*[!A-Za-z0-9.-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
 src=$(cd "$(dirname "$0")/.." && pwd -P)
 . "$src/lab/lib.sh"
 release=$releases/$version

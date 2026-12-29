@@ -76,6 +76,7 @@ x86_pair() {
 }
 
 valid_name() { case $1 in ''|*[!A-Za-z0-9-]*) return 1 ;; esac; }
+valid_version() { case $1 in ''|.*|*[!A-Za-z0-9.-]*) return 1 ;; esac; }
 node_dir() { valid_name "$1" || { echo "invalid node name: $1" >&2; return 1; }; echo "$work/nodes/$1"; }
 
 # Give the guest its own persistent firmware variables for all trial boots.
@@ -174,7 +175,7 @@ sign() {
 
 # Put release VERSION on the server for TRACK, or for dev, and sign the list.
 publish() {
-  valid_name "$1" || { echo "invalid version: $1" >&2; return 1; }
+  valid_version "$1" || { echo "invalid version: $1" >&2; return 1; }
   _track=${2:-dev}
   _folder=$(track_folder "$_track") || return 1
   mkdir -p "$_folder"

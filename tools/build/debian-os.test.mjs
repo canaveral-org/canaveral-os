@@ -1205,7 +1205,7 @@ test('the A/B trial stages one stripped release daemon in all three images and k
     'tools/build/debian-os/verity.mjs', 'tools/build/debian-os/image.mjs', 'tools/build/debian-os/initrd.mjs',
     'tools/build/debian-os/inventory.mjs', 'tools/build/debian-os/firmware.mjs',
     'tools/build/debian-os/update-libraries.mjs', 'tools/build/debian-os/core-files.mjs',
-    'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os/logins.mjs', 'tools/build/debian-os.mjs',
+    'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os/logins.mjs', 'tools/build/debian-os/private.mjs', 'tools/build/debian-os.mjs',
     'tools/build/rust-licenses.mjs', 'mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health',
     'lab/console/usr/lib/systemd/system/serial-getty@ttyS0.service.d/lab-shell.conf',
     'mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf']) {

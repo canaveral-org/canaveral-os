@@ -1,0 +1,78 @@
+name: Stable build
+run-name: Stable build ${{ inputs.version || '(newest nightly)' }}
+# Moves a nightly build to stable. The environment os-stable holds the key and
+# opens only when the owner approves this run. Nothing is built here.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The nightly build, such as 20261228.412.1. Empty is the newest.
+        type: string
+permissions: {}
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Check the build, and show the owner what waits for approval
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: node tools/release/plan.mjs stable "$VERSION" >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+      # Nightly can drop this build before somebody approves it.
+      - name: Get it from the nightly track
+        if: steps.plan.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: node tools/release/release.mjs fetch nightly "$VERSION" candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.plan.outputs.go == 'true'
+        with:
+          name: candidate
+          path: candidate
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: os-stable
+    permissions:
+      contents: write
+    concurrency:
+      group: os-track-stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+          path: candidate
+      - name: Put the build on the stable track
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST_KEY_TEXT: ${{ secrets.LIST_KEY }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: sh tools/release/with-key.sh publish stable "$VERSION" candidate
