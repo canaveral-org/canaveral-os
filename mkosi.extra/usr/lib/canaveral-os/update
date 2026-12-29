@@ -31,6 +31,7 @@ work=$run/update
 running=$IMAGE_VERSION
 setting() { [ ! -e "$settings" ] || sed -n "s/^$1=//p" "$settings" | tail -n 1; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+choices() { [ ! -e "$settings" ] || cat "$settings"; }
 skipped() { [ -e "$state/skipped" ] && grep -Fqx -- "$1" "$state/skipped"; }
 skip() { skipped "$1" || echo "$1" >> "$state/skipped"; }
 
@@ -88,13 +89,30 @@ status() { # STATE MESSAGE
   mv "$run/update.json.new" "$run/update.json"
 }
 say() { echo "canaveral-update: $*" >&2; }
-finish() { say "$2"; status "$1" "$2"; exit 0; }
-refuse() { say "refused: $*"; status failed "Refused: $*"; exit 1; }
-give_up() { say "$*"; status failed "$*"; exit 1; }
+# Somebody chose something else meanwhile, so what this found no longer counts.
+changed() { [ "$action" != --go-back ] && [ "$(choices)" != "$chosen" ]; }
+look_again() {
+  say "the settings changed, so this looks again"
+  exec 8>&-
+  case $action in --status) exec sh "$0" --status ;; *) exec sh "$0" ;; esac
+}
+finish() { if changed; then look_again; fi; say "$2"; status "$1" "$2"; exit 0; }
+refuse() { if changed; then look_again; fi; say "refused: $*"; status failed "Refused: $*"; exit 1; }
+give_up() { if changed; then look_again; fi; say "$*"; status failed "$*"; exit 1; }
+# Whoever changes the settings holds this lock, also canaverald.
+lock_settings() { exec 8> "$run/update-settings.lock"; flock 8; }
+# "older" counts once. Everything else that somebody chose stays.
+forget_older() {
+  sed '/^older=/d' "$settings" > "$settings.new"
+  mv "$settings.new" "$settings"
+  chosen=$(choices)
+}
 restart() {
   say "$1"
   status restart-needed "$1"
   [ "$(setting restart)" != no ] || exit 0
+  # canaverald takes no other restart or shutdown while this is there.
+  (set -C; echo update > "$run/restart") 2>/dev/null || :
   # The unit belongs to the control interface, which then can still answer.
   if systemctl -q cat canaveral-os-restart.timer 2>/dev/null; then
     systemctl start --no-block canaveral-os-restart.timer
@@ -107,7 +125,12 @@ restart() {
 # Let the next start bring release $pending.
 starts_next() {
   set -- "Release $pending is installed and starts at the next restart."
-  case $action in --now|--go-back) restart "$1" ;; esac
+  case $action in
+    --now|--go-back)
+      lock_settings
+      if changed; then look_again; fi
+      restart "$1" ;;
+  esac
   finish restart-needed "$1"
 }
 
@@ -124,6 +147,8 @@ prefer() { # VERSION
 }
 
 mkdir -p "$run" "$state"
+action=${1:-}
+chosen=$(choices)
 track=$(setting track)
 install=$(setting install)
 case $track in
@@ -138,12 +163,17 @@ esac
 if [ -z "$install" ]; then
   case $track in dev) install=at-once ;; nightly) install=night ;; *) install=approval ;; esac
 fi
-action=${1:-}
 exec 9> "$run/update.lock"
 case $action in
   # Only one at a time. The next one from the timer comes soon enough.
   '') flock -n 9 || exit 0 ;;
-  --now|--go-back) flock 9 ;;
+  --now) flock 9 ;;
+  # An update that is not complete does no harm, so it does not have to finish.
+  --go-back)
+    until flock -n 9; do
+      systemctl stop canaveral-os-update.service canaveral-os-update-now.service
+      sleep 1
+    done ;;
   --status) flock -n 9 || exit 0 ;;
   *) sed -n '5,8p' "$0" >&2; exit 2 ;;
 esac
@@ -207,6 +237,12 @@ sed -n "s/^[0-9a-f]\{64\}  canaveral-${track}_\([0-9][0-9.]*\)\.boot-$arch\.efi\
 newest=$(tail -n 1 "$work/releases")
 [ -n "$newest" ] || refuse "the update list has no release for the $track track on this kind of machine."
 date +%s > "$run/checked"
+if [ "$(setting older)" = yes ] && ! newer "$running" "$newest"; then
+  # This track is not behind, so there is nothing older to take.
+  lock_settings
+  changed || forget_older
+  exec 8>&-
+fi
 
 # Take the newest release that is newer than this one and did not fail here.
 next=
@@ -260,16 +296,29 @@ for transfer in "$here"/transfers/*.transfer; do
   sed "s|{folder}|$folder/|; s|{track}|$track|" "$transfer" > "$work/definitions/$name"
 done
 say "installing release $next of the $track track"
+here_before=false
+for file in "$boot/canaveral_$next.efi" "$boot/canaveral_$next"+*.efi; do
+  [ ! -e "$file" ] || here_before=true
+done
+# This one makes room for the new one.
+previous=
 status downloading "Installing release $next."
 if ! /usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update "$next"; then
-  pending=
+  look_around
   give_up "Release $next could not be installed. This machine keeps running release $running and tries again later."
 fi
+# From here on nobody can change the settings until the restart is on its way.
+lock_settings
+if changed; then
+  # Without its boot file the new release does not start.
+  [ "$here_before" = true ] || rm -f "$boot/canaveral_$next.efi" "$boot/canaveral_$next"+*.efi
+  sync
+  look_again
+fi
 if [ "$older" = true ]; then
+  # In this order, so that a power cut in between gives it no second round of tries.
+  forget_older
   prefer "$next"
-  sed '/^older=/d' "$settings" > "$settings.new"
-  mv "$settings.new" "$settings"
 fi
 sync
-previous=
 restart "Release $next is installed and starts at the next restart."
