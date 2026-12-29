@@ -41,7 +41,7 @@ boot_probe() {
   # A plain OS success must not pass a trial that requested a running core.
   probe="canaveral-health: OK release $1"
   if [ -n "${CANAVERAL_OS_DAEMON:-}" ]; then probe="$probe with canaverald"; fi
-  node_wait "$node" "$probe" "$2" 900 || { machine_state; die "release $1 did not pass its probe"; }
+  node_wait "$node" "$probe" "$2" "${boot_limit:-900}" || { machine_state; die "release $1 did not pass its probe"; }
 }
 # Whether QEMU still runs, and where its processors are, for a machine that says nothing.
 machine_state() {
@@ -52,7 +52,7 @@ machine_state() {
     printf 'info status\ninfo cpus\ninfo registers\n' | socat -t 2 - "UNIX-CONNECT:$_d/monitor/sock" | grep -a 'status\|CPU\|IP='
 }
 boot_console() {
-  booted_end=$(( $(date +%s) + 120 ))
+  booted_end=$(( $(date +%s) + ${boot_limit:-120} ))
   until run "stty -echo && echo 4 > /proc/sys/kernel/printk" 10 >/dev/null 2>&1; do
     [ "$(date +%s)" -lt "$booted_end" ] || die "no shell on release $1"
     # A line that arrived in part can leave the shell waiting for a closing

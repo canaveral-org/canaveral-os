@@ -185,6 +185,7 @@ change() { run "dd if=$1 of=/dev/canaveral/canaveral_4 bs=4096 skip=$2 seek=$3 c
 change /dev/zero 0 "$((start / 4096))"
 falls_back "a system that cannot start"
 if node_log "$node" "$off" | grep -a -q 'fallback shell'; then die "the machine offered a shell"; fi
+expect "it noticed that before it handed over" "$(node_log "$node" "$off")" 'Failed to start initrd-switch-root.service'
 change /var/lib/slot "$((start / 4096))" "$((start / 4096))"
 change /dev/zero 0 "$((bytes / 8192))"
 falls_back "one changed block"

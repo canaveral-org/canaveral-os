@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { coreFiles, earlyFiles, unexpectedEarlyPaths } from './debian-os/core-files.mjs';
+import { fileURLToPath } from 'node:url';
+import { coreFiles, earlyFiles, packFiles, unexpectedEarlyPaths } from './debian-os/core-files.mjs';
 import { driverGroup, planDrivers } from './debian-os/drivers.mjs';
 import { readElf } from './debian-os/elf.mjs';
 import { selectFirmware } from './debian-os/firmware.mjs';
@@ -84,6 +86,26 @@ test('keeps listed programs with their libraries and nothing else', t => {
   // What is left is stable, so the finished image passes the same rules.
   for (const { path, type } of entries()) if (type !== 'directory' && !kept.has(path)) rmSync(join(root, path));
   assert.deepEqual([...coreFiles(root, entries()).keys()].sort(), [...kept.keys()].sort());
+});
+
+test('the installer gets its programs, and only libraries that the core image lacks', t => {
+  const { root, write, link, entries } = tree(t);
+  write('/usr/bin/systemctl', elf(['libc.so.6']), 0o755);
+  write('/usr/sbin/mke2fs', elf(['libc.so.6', 'libext2fs.so.2']), 0o755);
+  write('/usr/sbin/wpa_cli', elf(['libreadline.so.8']), 0o755);
+  link(`${libraries}/libext2fs.so.2`, 'libext2fs.so.2.4');
+  for (const name of ['libc.so.6', 'libext2fs.so.2.4', 'libreadline.so.8']) write(`${libraries}/${name}`, elf());
+  assert.equal(packFiles(root, entries(), 'network').size, 0);
+  assert.throws(() => packFiles(root, entries(), 'setup'), /The system has no mkfs\.fat for the pack setup/);
+  write('/usr/sbin/mkfs.fat', elf(['libc.so.6']), 0o755);
+  write('/usr/bin/systemd-cryptenroll', elf(['libc.so.6']), 0o755);
+  assert.deepEqual([...packFiles(root, entries(), 'setup')].sort(), [
+    ['/usr/bin/systemd-cryptenroll', '/usr/lib/canaveral-setup/systemd-cryptenroll'],
+    [`${libraries}/libext2fs.so.2`, '/usr/lib/canaveral-setup/lib/libext2fs.so.2'],
+    [`${libraries}/libext2fs.so.2.4`, '/usr/lib/canaveral-setup/lib/libext2fs.so.2.4'],
+    ['/usr/sbin/mke2fs', '/usr/lib/canaveral-setup/mkfs.ext4'],
+    ['/usr/sbin/mkfs.fat', '/usr/lib/canaveral-setup/mkfs.vfat'],
+  ].sort());
 });
 
 test('refuses a program without its library or interpreter', t => {
@@ -196,4 +218,27 @@ printf 'firmware=%s\\0' iwlwifi-cc-a0-80.ucode near.bin regulatory.db absent.bin
   write(`${firmware}/dangling-target`, '');
   rmSync(join(root, firmware, 'real.bin'));
   assert.throws(() => selectFirmware(root, entries(), '6.12', new Set([drivers.wifi])), /link without its file: near\.bin/);
+});
+
+test('a Rust program comes with the license texts of its libraries', t => {
+  const { root, write } = tree(t);
+  const library = (name, dependencies = [], kind = 'lib') => ({ id: name, name, version: '1.0.0', license: 'MIT', dependencies,
+    manifest_path: join(root, name, 'Cargo.toml'), targets: [{ kind: [kind] }] });
+  const packages = [library('program', ['used', 'macro', 'tests'], 'bin'), library('used', ['deep']), library('deep'), library('macro', ['only-macro'], 'proc-macro'),
+    library('only-macro'), library('tests')];
+  const nodes = packages.map(({ id, dependencies }) => ({ id, deps: dependencies.map(pkg => ({ pkg, dep_kinds: [{ kind: pkg === 'tests' ? 'dev' : null }] })) }));
+  write('/metadata', JSON.stringify({ packages, resolve: { root: 'program', nodes } }));
+  write('/bin/cargo', `#!/bin/sh\ncat '${root}/metadata'\n`, 0o755);
+  write('/used/LICENSE-MIT', 'the same text\n');
+  write('/used/NOTICE', 'a notice\n');
+  const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('rust-licenses.mjs', import.meta.url)), root, 'any'],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin${delimiter}${process.env.PATH}` } });
+  write('/deep/README', '');
+  assert.match(run().stderr, /No license text for deep 1\.0\.0/);
+  write('/deep/COPYING', 'the same text');
+  const { status, stdout } = run();
+  assert.equal(status, 0);
+  assert.match(stdout, /^deep 1\.0\.0, used 1\.0\.0\n\nthe same text$/m);
+  assert.match(stdout, /a notice/);
+  assert.doesNotMatch(stdout, /macro|tests/);
 });

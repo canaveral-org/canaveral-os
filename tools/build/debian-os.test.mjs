@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -106,6 +106,19 @@ function initrdFrame(path, needsPadding) {
 // index. The fake fsck.erofs hands out this tree for any system partition.
 const bootInitrd = Buffer.from(cpio([['./init', Buffer.from('init')]]));
 function coreTree(write, tree = 'bin/core-tree') {
+  // Stands for the compiler. The programs of this repository have tests of their own.
+  write('bin/cargo', ['#!/bin/sh', 'set -eu',
+    `[ "$1" != metadata ] || { echo '${JSON.stringify({
+      packages: [{ id: 'program', license: 'fixture', targets: [] }],
+      resolve: { root: 'program', nodes: [{ id: 'program', deps: [] }] },
+    })}'; exit; }`,
+    'for arg do case "${last:-}" in --target-dir) out=$arg ;; --target) for=$arg ;; esac; last=$arg; done',
+    'mkdir -p "$out/$for/release"', 'cp "${0%/*}/program" "$out/$for/release/canaveral-${out##*/}"'].join('\n'), 0o755);
+  const program = Buffer.alloc(64);
+  program.write('\x7fELF\x02\x01\x01', 'latin1');
+  program.writeUInt16LE(3, 16);
+  program.writeUInt16LE(62, 18); // x86-64
+  write('bin/program', program, 0o755);
   write(`${tree}/init`, 'init', 0o755);
   write(`${tree}/usr/bin/systemctl`, 'fixture', 0o755);
   for (const index of ['dep', 'softdep', 'alias']) write(`${tree}/usr/lib/modules/6.12/modules.${index}`);
@@ -1193,10 +1206,11 @@ test('the A/B trial stages one stripped release daemon in all three images and k
     'tools/build/debian-os/inventory.mjs', 'tools/build/debian-os/firmware.mjs',
     'tools/build/debian-os/update-libraries.mjs', 'tools/build/debian-os/core-files.mjs',
     'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os.mjs',
-    'mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health',
+    'tools/build/rust-licenses.mjs', 'mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health',
     'mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf']) {
     write('os source/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
   }
+  for (const name of ['setup/repart.d', 'setup/encrypted.d']) mkdirSync(join(os, name), { recursive: true });
   write('core source/Cargo.lock');
   const unit = write('core source/src/apps/daemon/install/fixtures/canaveral-core.service',
     '[Service]\nUser=canaveral-core\n');
@@ -1319,7 +1333,11 @@ test('default Ethernet DHCPv4 identity survives a transient machine ID', () => {
 
 // What a machine shows about / of release 2, which lies on two partitions.
 function checkedRoot(write) {
-  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") echo canaveral-var ;; *) echo 254:0 ;; esac\n', 0o755);
+  write('findmnt', '#!/bin/sh\ncase "$*" in *OPTIONS*) echo ro ;; *"/var") cat mounted ;; *) echo 254:0 ;; esac\n', 0o755);
+  write('mounted', './dev/canaveral/state\n');
+  const opened = write('dev/canaveral/state');
+  symlinkSync(opened, write('dev/mapper/other').replace('other', 'canaveral-state'));
+  write('run/encrypted', 'yes\n');
   write('sys/dev/block/254:0/uevent', 'DEVNAME=dm-0\n');
   write('sys/dev/block/254:0/slaves/sda2/uevent', 'DEVNAME=sda2\nPARTNAME=canaveral_2\n');
   write('sys/dev/block/254:0/slaves/sda3/uevent', 'DEVNAME=sda3\nPARTNAME=canaveral-verity_2\n');
@@ -1335,7 +1353,8 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('/run/canaveral-os', './run')
     .replaceAll('>/dev/console', '>&1')
-    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/'));
+    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/'));
   const checked = checkedRoot(write);
   const boot = file => {
     rmSync(join(dir, 'boot'), { recursive: true, force: true });
@@ -1345,6 +1364,16 @@ test('a missing driver pack stops only a release that is still on trial', t => {
     return [status, stdout];
   };
   const ok = 'canaveral-health: OK release 2\n';
+  write('mounted', './dev/dm-0\n');
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: /var is not the state partition\n']);
+  write('mounted', './dev/canaveral/state\n');
+  // A partition of somebody else took the name while the encrypted data is open.
+  renameSync(join(dir, 'dev/mapper/canaveral-state'), join(dir, 'dev/mapper/away'));
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: /var is not the encrypted data\n']);
+  renameSync(join(dir, 'dev/mapper/away'), join(dir, 'dev/mapper/canaveral-state'));
+  write('run/encrypted', 'no\n');
+  assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, 'canaveral-health: warning: the data of this machine is not encrypted\n' + ok]);
+  write('run/encrypted', 'yes\n');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
   // Other add-ons have their own versions.
   write('extensions/canaveral-containerd_2.1.raw');
@@ -1353,6 +1382,10 @@ test('a missing driver pack stops only a release that is still on trial', t => {
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [1, 'canaveral-health: FAIL: driver pack network is not active\n']);
   assert.deepEqual(boot('canaveral_2.efi'), [0, 'canaveral-health: warning: driver pack network is not active, see systemctl status systemd-sysext\n' + ok]);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')), { state: 'healthy', message: 'driver pack network is not active' });
+  write('run/encrypted', 'no\n');
+  boot('canaveral_2.efi');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'run/health.json'), 'utf8')).message, 'the data of this machine is not encrypted, and driver pack network is not active');
+  write('run/encrypted', 'yes\n');
   write('extensions/canaveral-network_2.raw');
   write('active/extension-release.canaveral-network_2');
   assert.deepEqual(boot('canaveral_2+2-1.efi'), [0, ok]);
@@ -1390,6 +1423,51 @@ test('only the driver packs built with this release load', t => {
   assert.deepEqual(readdirSync(join(dir, 'packs')), files);
   pack('canaveral-storage_2');
   assert.deepEqual(check(), ['', ['canaveral-network_2.raw', 'canaveral-storage_2.raw']]);
+});
+
+test('the security chip is closed in every start before the data is used', t => {
+  const { dir, write } = fixture(t);
+  write('open-state', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/open-state', import.meta.url), 'utf8')
+    .replaceAll('/sys/', './sys/').replaceAll('/dev/tpmrm0', './tpmrm0').replaceAll('/usr/lib/systemd/', './')
+    .replaceAll('/run/', './run/').replace('/dev/console /dev/tty0', 'console tty0'));
+  write('udevadm', '#!/bin/sh\ncat kind\n', 0o755);
+  write('sleep', '#!/bin/sh\n', 0o755);
+  for (const name of ['systemd-cryptsetup', 'systemctl', 'systemd-pcrextend']) {
+    write(name, `#!/bin/sh\necho "${name} $*" >> calls\n[ ! -e ${name}.fails ] || exit 1\n` +
+      (name === 'systemd-cryptsetup' ? '[ "$SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE" = 0 ] || exit 1\n' : '') +
+      (name === 'systemd-pcrextend' ? 'echo 00AB > sys/class/tpm/tpm0/pcr-sha256/15\n' : ''), 0o755);
+  }
+  const start = kind => {
+    for (const name of ['calls', 'run', 'console', 'tty0']) rmSync(join(dir, name), { recursive: true, force: true });
+    write('kind', `${kind}\n`);
+    const { status } = spawnSync('sh', ['open-state'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+    const read = name => existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '';
+    return [status, read('calls').trim().split('\n').map(line => line.split(' ').slice(0, 2).join(' ')), read('run/canaveral-os/encrypted'), read('tty0')];
+  };
+  const [open, close, restart] = ['systemd-cryptsetup attach', 'systemd-pcrextend --pcr=15', 'systemctl --force'];
+  // Without a chip there is nothing to close, and nothing to open the data with.
+  assert.deepEqual(start('ext4'), [0, [''], 'no\n', '']);
+  write('tpmrm0');
+  write('sys/class/tpm/tpm0/pcr-sha256/15', '0000\n');
+  assert.deepEqual(start('ext4'), [0, [close], 'no\n', '']);
+  write('sys/class/tpm/tpm0/pcr-sha256/15', '0000\n');
+  assert.deepEqual(start('crypto_LUKS'), [0, [open, close], 'yes\n', '']);
+
+  write('systemd-cryptsetup.fails');
+  let [status, calls, encrypted, screen] = start('crypto_LUKS');
+  assert.deepEqual([status, calls, encrypted], [1, [open, restart], '']);
+  assert.match(screen, /cannot unlock its data[^]*--keep-data[^]*recovery key/);
+  rmSync(join(dir, 'systemd-cryptsetup.fails'));
+
+  // A chip that stays open would give the key to whatever /var starts.
+  write('systemd-pcrextend.fails');
+  write('systemd-pcrextend', '#!/bin/sh\necho "systemd-pcrextend $*" >> calls\nexit 1\n', 0o755);
+  for (const kind of ['ext4', 'crypto_LUKS']) {
+    write('sys/class/tpm/tpm0/pcr-sha256/15', '0000\n');
+    [status, calls, encrypted, screen] = start(kind);
+    assert.deepEqual([status, calls.at(-1), encrypted], [1, restart, '']);
+    assert.match(screen, /the security chip of this machine does not work/);
+  }
 });
 
 test('a machine with two copies of the same disk waits until one is gone', t => {
@@ -1443,7 +1521,8 @@ test('the core probe checks the installed role before blessing a boot', t => {
     .replaceAll('/efi/EFI/Linux', './boot')
     .replaceAll('/run/canaveral-os', './run')
     .replace('/usr/lib/canaveral-os/break-health', './break-health')
-    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/');
+    .replaceAll('=/sys/', '=./sys/').replaceAll('"/dev/', '"./dev/')
+    .replaceAll(' /dev/canaveral/', ' ./dev/canaveral/').replaceAll(' /dev/mapper/', ' ./dev/mapper/');
   write('health', probe);
   checkedRoot(write);
   write('seq', '#!/bin/sh\necho 1\n', 0o755);

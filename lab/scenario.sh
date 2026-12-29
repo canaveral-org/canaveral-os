@@ -183,6 +183,8 @@ done
 echo "ok: the power button turns the machine off"
 
 step "8. start with a USB stick that holds the same copy as the disk"
+# Room after the last partition, which the system on the stick must leave alone.
+truncate -s +1G "$dir/disk.raw"
 # Secure Boot takes no options from someone at the machine, so it is off here.
 plain_firmware "$node"
 before=$(sha256sum < "$dir/disk.raw")

@@ -177,6 +177,8 @@ publish() {
     cp "$releases/$1/canaveral_$1.$_f.raw" "$_to.$_f.raw" || return 1
   done
   for _f in "$releases/$1"/canaveral-*_"$1".raw; do
+    # These are for new machines, not for updates.
+    case $_f in *-install_*|*-setup_*) continue ;; esac
     [ -e "$_f" ] || continue
     _pack=${_f##*/canaveral-}
     cp "$_f" "$_to.${_pack%%_*}-$lab_arch.raw" || return 1

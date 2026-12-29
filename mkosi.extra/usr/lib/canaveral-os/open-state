@@ -1,0 +1,54 @@
+#!/bin/sh
+# Opens the data of this machine, /var, before anything reads it.
+#
+# The security chip gives the key of an encrypted partition only to a machine
+# that started with the same firmware, Secure Boot settings and keys, and only
+# before register 15 changes. This script changes that register in every start,
+# also when the data is not encrypted. Otherwise somebody could put another
+# partition in the place of this one, start their own programs from there, and
+# then ask the chip for the key.
+set -u
+disk=/dev/canaveral/canaveral-var
+register=/sys/class/tpm/tpm0/pcr-sha256/15
+# systemd can ask the chip itself. Without this it leaves that to a plug-in, and
+# when the image does not have the plug-in it only says that there is no key.
+export SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0
+
+stop() {
+  # The console may be a serial port that nobody watches, so use the screen too.
+  for screen in /dev/console /dev/tty0; do
+    printf '%s\n' '' "$@" '  It tries again in a minute.' >"$screen"
+  done 2>/dev/null
+  sleep 60
+  # A new release has a few tries, and then the one before it starts.
+  systemctl --force reboot
+  exit 1
+}
+
+encrypted=no
+if [ "$(udevadm info --query=property --property=ID_FS_TYPE --value "$disk")" = crypto_LUKS ]; then
+  encrypted=yes
+  said=$(systemd-cryptsetup attach canaveral-state "$disk" - tpm2-device=auto,headless=true 2>&1) || stop \
+    'canaveral: this machine cannot unlock its data, so it does not start.' \
+    '  Its firmware, its Secure Boot settings or its security chip changed, or the' \
+    '  disk comes from another machine. To unlock it here, start the machine from' \
+    '  the install medium and install it again with --keep-data. That needs the' \
+    '  recovery key of this machine.' \
+    "  The reason: $(printf '%s\n' "$said" | grep -v headless | tail -n 1)"
+fi
+
+# A chip without these registers cannot hold a key for this system.
+if [ -e /dev/tpmrm0 ] && [ -e "$register" ]; then
+  SYSTEMD_FORCE_MEASURE=1 /usr/lib/systemd/systemd-pcrextend --pcr=15 canaveral-state
+  case $(cat "$register") in
+    *[!0]*) ;;
+    *) stop 'canaveral: the security chip of this machine does not work, so it does not start.' \
+      '  If this stays, turn the chip (TPM) off in the settings of the firmware.' ;;
+  esac
+elif [ ! -e /dev/tpmrm0 ] && [ -e /sys/firmware/acpi/tables/TPM2 ]; then
+  # Only without encryption, which would have needed the chip already.
+  echo 'canaveral: warning: the security chip of this machine does not answer, so this start did not close it' >/dev/console
+fi
+
+mkdir -p /run/canaveral-os
+echo "$encrypted" > /run/canaveral-os/encrypted

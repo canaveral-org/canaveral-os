@@ -58,7 +58,7 @@ refuse() { # refuse "description" "outcome" ARGS...
 }
 
 step "2. see the version and health"
-system "the machine reports itself as healthy" '"health":{"state":"healthy"}'
+system "the machine reports itself as healthy" '"health":{[^}]*"state":"healthy"'
 expect "its version is known" "$out" '"version":"1"'
 expect "the report is current" "$out" '"state":"current"'
 expect "the machine says what it can be asked" "$out" '"update","update-settings","go-back"'
