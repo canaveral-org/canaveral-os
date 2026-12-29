@@ -207,6 +207,7 @@ test('finds every way to log in', t => {
     ['canaveral-screen.service', '/bin/sh'],
     ['canaveral-connection@.service', '/usr/lib/canaveral-os/canaveral-connection-x'],
     ['canaveral-os-control@.service', '/usr/lib/canaveral-core/canaverald run'],
+    ['canaveral-os-direct.service', '/usr/lib/canaveral-core/canaverald --machine-direct run'],
   ]) {
     write(`${units}/${unit}.d/new.conf`, `[Service]\nExecStart=\nExecStart=${program}\n`);
     assert.deepEqual(logins(entries(), filesIn(root), settings), [`Starts another program than its own: ${units}/${unit}.d/new.conf`]);

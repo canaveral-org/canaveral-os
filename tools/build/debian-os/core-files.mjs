@@ -26,7 +26,7 @@ const rules = [
   [/^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/ld\.so\.conf\.d\//, 'start', 'Release name and library locations'],
   [/^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu)?\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/, 'start', 'Dynamic loader, and the unwinder that the C library loads by name'],
   [/^\/etc\/(?:passwd|group|shadow|gshadow|nsswitch\.conf|host\.conf|machine-id|fstab|mtab)$/, 'start', 'System accounts, name lookups and mounts'],
-  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-(?:connection|core)|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
+  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-(?:core|screen)|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
   [/^\/usr\/lib\/sysctl\.d\//, 'start', 'Kernel settings'],
 
   [/^\/usr\/bin\/systemd-repart$|^\/usr\/lib\/repart\.d\/30-var\.conf$/, 'start', 'Give the state partition the rest of the disk'],
