@@ -1,31 +1,50 @@
 // Fails when the finished image holds a file, driver or program that nobody
-// gave a reason, or a driver that is not where the rules put it.
+// gave a reason, a driver that is not where the rules put it, or a way to log
+// in. Only an image for the lab may have its root console, with --lab.
+// Usage: check-core-files.mjs [--lab] SLOT BOOT_FILE PACK...
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { coreFiles, unexpectedEarlyPaths } from '../tools/build/debian-os/core-files.mjs';
 import { planDrivers } from '../tools/build/debian-os/drivers.mjs';
 import { measureCore } from '../tools/build/debian-os/image.mjs';
 import { listInitrdPaths } from '../tools/build/debian-os/initrd.mjs';
 import { rootEntries } from '../tools/build/debian-os/inventory.mjs';
+import { filesIn, logins } from '../tools/build/debian-os/logins.mjs';
 
-const [slot, boot] = process.argv.slice(2);
+const lab = process.argv[2] === '--lab';
+const [slot, boot, ...packs] = process.argv.slice(lab ? 3 : 2);
+if (!packs.length) throw new Error('No packs to check');
+// A pack becomes part of the system, and early boot can start anything.
+const named = (part, problems) => problems.map(problem => `${part}: ${problem}`);
 const work = mkdtempSync(join(tmpdir(), 'core-files-'));
 try {
-  const root = join(work, 'root');
-  execFileSync('fsck.erofs', [`--extract=${root}`, '--no-preserve-owner', '--preserve-perms', '--', slot],
-    { stdio: ['ignore', 'ignore', 'inherit'] });
+  const extract = (image, to) => {
+    execFileSync('fsck.erofs', [`--extract=${to}`, '--no-preserve-owner', '--preserve-perms', '--', image],
+      { stdio: ['ignore', 'ignore', 'inherit'] });
+    return to;
+  };
+  const root = extract(slot, join(work, 'root'));
   const entries = rootEntries(root);
   const [release] = readdirSync(join(root, 'usr/lib/modules'));
   const plan = planDrivers(root, release);
   const tree = `/usr/lib/modules/${release}/`;
   const modules = entries.filter(({ path }) => path.startsWith(`${tree}kernel/`) && /\.ko(?:\.xz)?$/.test(path))
     .map(({ path }) => path.slice(tree.length));
-  let early;
-  measureCore(slot, boot, initrd => { early = listInitrdPaths(initrd); });
-  const kept = coreFiles(root, entries);
+  let early, commandLine;
+  const earlyFiles = new Map();
+  measureCore(slot, boot, initrd => {
+    early = listInitrdPaths(initrd, file => earlyFiles.set(`/${file.path}`, { ...file, path: `/${file.path}` }));
+  }, line => { commandLine = line; });
+  const kept = coreFiles(root, entries, { lab });
   const problems = [
+    ...lab ? [] : logins(entries, filesIn(root), commandLine),
+    ...named('early boot', logins([...earlyFiles.values()], path => earlyFiles.get(path).data.toString())),
+    ...packs.flatMap(pack => {
+      const files = extract(pack, join(work, basename(pack)));
+      return named(basename(pack), logins(rootEntries(files), filesIn(files)));
+    }),
     ...entries.filter(({ path, type }) => type !== 'directory' && !kept.has(path)).map(({ path }) => `No reason to ship: ${path}`),
     ...modules.filter(module => !plan.core.has(module)).map(module => `Not a core driver: ${module}`),
     ...[...plan.core].filter(module => !modules.includes(module)).map(module => `Missing core driver: ${module}`),

@@ -64,3 +64,6 @@ systemd-repart --empty=create --size=auto --dry-run=no --seed=random --no-pager 
   --definitions="$out/repart.d" --copy-source="$out" "$out/medium.raw"
 mv "$out/medium.raw" "$release/canaveral-install_$version.raw"
 ls -ls "$release/canaveral-install_$version.raw"
+if [ "$(jq .lab "$release/split.json")" != false ]; then
+  echo "This medium installs a system with a root shell on its serial console, so it is only for the lab."
+fi

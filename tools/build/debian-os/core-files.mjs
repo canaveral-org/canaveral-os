@@ -26,7 +26,7 @@ const rules = [
   [/^\/(?:etc|usr\/lib)\/(?:os-release|ld\.so\.(?:conf|cache))$|^\/etc\/ld\.so\.conf\.d\//, 'start', 'Release name and library locations'],
   [/^\/usr\/lib(?:64|\/[a-z0-9_]+-linux-gnu)?\/(?:ld-linux-[^/]+\.so\.\d|libgcc_s\.so\.1)$/, 'start', 'Dynamic loader, and the unwinder that the C library loads by name'],
   [/^\/etc\/(?:passwd|group|shadow|gshadow|nsswitch\.conf|host\.conf|machine-id|fstab|mtab)$/, 'start', 'System accounts, name lookups and mounts'],
-  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-(?:connection|core)|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
+  [/^\/usr\/lib\/(?:sysusers|tmpfiles)\.d\/(?:basic|canaveral-(?:core|screen)|credstore|dbus|debian|debian-udev|journal-nocow|legacy|static-nodes-permissions|systemd|systemd-journal|systemd-network|systemd-resolve|systemd-timesync|systemd-tmp|tmp|var)\.conf$/, 'start', 'Accounts and directories that services expect on an empty state partition'],
   [/^\/usr\/lib\/sysctl\.d\//, 'start', 'Kernel settings'],
 
   [/^\/usr\/bin\/systemd-repart$|^\/usr\/lib\/repart\.d\/30-var\.conf$/, 'start', 'Give the state partition the rest of the disk'],
@@ -34,14 +34,14 @@ const rules = [
 
   // Service management and logs.
   [service('systemd', 'systemd-executor', 'systemd-shutdown', 'systemd-journald', 'systemd-remount-fs', 'systemd-sysctl',
-    'systemd-random-seed', 'systemd-fsck', 'systemd-update-done', 'systemd-sulogin-shell', 'systemd-sysroot-fstab-check'), 'start', 'Service manager, mounts and logs'],
+    'systemd-random-seed', 'systemd-fsck', 'systemd-update-done', 'systemd-sysroot-fstab-check'), 'start', 'Service manager, mounts and logs'],
   [service('systemd-logind'), 'start', 'Clean shutdown from the power button'],
   [service('systemd-modules-load', 'systemd-udevd'), 'start', 'Load drivers for the hardware that is present'],
-  [/^\/usr\/lib\/systemd\/system-generators\/systemd-(?:fstab|getty|run|debug)-generator$/, 'start', 'Mounts from fstab and services from the kernel command line'],
+  [/^\/usr\/lib\/systemd\/system-generators\/systemd-fstab-generator$/, 'start', 'Mounts from fstab'],
   [/^\/usr\/lib\/systemd\/(?:system-preset|system\.conf\.d|journald\.conf\.d)\/|^\/etc\/systemd\/(?:(?:system|journald|logind|networkd|resolved|timesyncd)\.conf$|system\/)/, 'start', 'Settings and enabled services'],
   [/^\/usr\/lib\/systemd\/system\//, 'start', 'Services of the kept programs'],
   [program('systemctl', 'journalctl', 'systemd-tmpfiles', 'systemd-sysusers', 'systemd-machine-id-setup'), 'start', 'Service control, logs and first-boot setup'],
-  [program('mount', 'umount', 'losetup', 'fsck', 'fsck.fat', 'fsck.vfat', 'sulogin'), 'start', 'Mount and check file systems'],
+  [program('mount', 'umount', 'losetup', 'fsck', 'fsck.fat', 'fsck.vfat'), 'start', 'Mount and check file systems'],
   [program('dbus-daemon'), 'run', 'System bus between the service manager and Canaveral'],
   [/^\/usr\/share\/dbus-1\/(?:system\.conf|(?:system\.d|system-services)\/org\.freedesktop\.(?:systemd1|login1|network1|resolve1|timesync1)\.[a-z]+)$/, 'run', 'System bus access rules'],
 
@@ -93,13 +93,22 @@ const rules = [
   [/^\/usr\/lib\/systemd\/boot\/efi\/systemd-boot[a-z0-9]+\.efi\.signed$/, 'update', 'Keep the boot loader current'],
   [program('systemd-sysext'), 'install-runtimes', 'Activate runtime and driver add-ons'],
 
-  // The health check is a shell script, and the lab types commands on the
-  // serial console. A product image drops the console.
-  [program('sh', 'dash', 'bash', 'findmnt', 'grep', 'sed', 'seq', 'sleep', 'cat', 'ls'), 'update', 'Health check of a new release, and the lab console'],
-  [program('cp', 'date', 'dd', 'df', 'env', 'head', 'id', 'ln', 'mv', 'sort', 'stat', 'stty', 'sync', 'tail', 'touch', 'tr', 'uname', 'wc'), 'update', 'Lab console, to prove updates and rollback'],
+  // The scripts of the system. Nothing connects this shell to a person.
+  [program('sh', 'dash', 'findmnt', 'grep', 'sed', 'seq', 'sleep', 'cat', 'ln', 'mv'), 'start', 'Scripts that open the data, find the disk and check a new release'],
+  [program('date', 'head', 'sort', 'sync', 'tail', 'tr', 'uname'), 'update', 'Scripts that install a release'],
+  [program('df'), 'run', 'Room on the disk. Without it canaverald reports an unhealthy node'],
 
   [/^\/usr\/share\/(?:doc\/[^/]+(?:\/copyright)?|common-licenses\/[^/]+)$/, 'start', 'License texts of the shipped packages'],
 ];
+
+// Only an image for the lab has these: a root shell on the serial console, which
+// the lab scripts use, and the programs that they call there.
+export const labPrograms = ['bash', 'cp', 'dd', 'env', 'id', 'ls', 'stat', 'stty', 'touch', 'wc'];
+const labRules = [
+  [program(...labPrograms), 'lab', 'Root shell on the serial console'],
+  [/^\/usr\/lib\/systemd\/system-generators\/systemd-getty-generator$/, 'lab', 'Start the serial console'],
+];
+const labServices = /\/serial-getty@/;
 
 // Services that would only fail or do nothing without the files left out.
 const unusedServices = /^\/(?:usr\/lib|etc)\/systemd\/system\/(?:[^/]+\.(?:wants|requires)\/)?(?:systemd-(?:journal-catalog-update|pcr[a-z-]*|tpm2-[a-z-]+|confext|hibernate[a-z-]*|suspend[a-z-]*|hybrid-sleep|ask-password-[a-z]+|initctl|journald-varlink)|getty@|console-getty|container-getty@|user(?:-runtime-dir)?@|capsule@|debug-shell|rc-local|initrd-[a-z-]+)[^/]*(?:\/|$)/;
@@ -116,7 +125,8 @@ const outside = /^\/(?:dev|proc|run|sys|var)(?:\/|$)/;
 const merged = path => path.replace(/^\/(bin|sbin|lib|lib64)\//, '/usr/$1/');
 
 // Returns a map from each kept path to { need, reason }.
-export const coreFiles = (root, entries) => select(root, entries, rules, path => !unusedServices.test(path) && !keyboardRestart.test(path));
+export const coreFiles = (root, entries, { lab = false } = {}) => select(root, entries, lab ? [...rules, ...labRules] : rules,
+  path => !unusedServices.test(path) && !keyboardRestart.test(path) && (lab || !labServices.test(path)));
 
 // Programs that only a machine with that pack needs, by the name that others
 // call them. The pack `setup` is the installer, which only the install medium has.

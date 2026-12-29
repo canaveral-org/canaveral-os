@@ -1205,8 +1205,9 @@ test('the A/B trial stages one stripped release daemon in all three images and k
     'tools/build/debian-os/verity.mjs', 'tools/build/debian-os/image.mjs', 'tools/build/debian-os/initrd.mjs',
     'tools/build/debian-os/inventory.mjs', 'tools/build/debian-os/firmware.mjs',
     'tools/build/debian-os/update-libraries.mjs', 'tools/build/debian-os/core-files.mjs',
-    'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os.mjs',
+    'tools/build/debian-os/drivers.mjs', 'tools/build/debian-os/elf.mjs', 'tools/build/debian-os/logins.mjs', 'tools/build/debian-os.mjs',
     'tools/build/rust-licenses.mjs', 'mkosi.conf', 'mkosi.extra/usr/lib/canaveral-os/health',
+    'lab/console/usr/lib/systemd/system/serial-getty@ttyS0.service.d/lab-shell.conf',
     'mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf']) {
     write('os source/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
   }
@@ -1425,11 +1426,34 @@ test('only the driver packs built with this release load', t => {
   assert.deepEqual(check(), ['', ['canaveral-network_2.raw', 'canaveral-storage_2.raw']]);
 });
 
+test('a machine that cannot start says what failed, and restarts', t => {
+  const { dir, write } = fixture(t);
+  write('cannot-start', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/cannot-start', import.meta.url), 'utf8')
+    .replace('/dev/console /dev/tty0', 'console tty0').replace('/dev/canaveral/', './dev/canaveral/'));
+  write('dev/canaveral/canaveral-var');
+  write('sleep', '#!/bin/sh\necho "sleep $*" >> calls\n', 0o755);
+  write('systemctl', `#!/bin/sh
+case $* in *--failed*) printf '%s\\n' 'var.mount loaded failed failed /var' 'other.service loaded failed failed Other' ;;
+*) echo "systemctl $*" >> calls ;; esac\n`, 0o755);
+  const { status } = spawnSync('sh', ['cannot-start'], { cwd: dir, encoding: 'utf8', env: { PATH: dir + ':' + process.env.PATH } });
+  assert.equal(status, 1);
+  for (const screen of ['console', 'tty0']) {
+    assert.match(readFileSync(join(dir, screen), 'utf8'), /cannot start, because this failed:\n  var\.mount\n  other\.service\n  It tries again/);
+  }
+  assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), 'sleep 60\nsystemctl --force reboot\n');
+  // systemd only says that a mount failed, not that its disk never showed up.
+  rmSync(join(dir, 'dev/canaveral/canaveral-var'));
+  spawnSync('sh', ['cannot-start'], { cwd: dir, env: { PATH: dir + ':' + process.env.PATH } });
+  assert.match(readFileSync(join(dir, 'console'), 'utf8'), /  the partition canaveral-var with the data is missing\n  It tries again/);
+});
+
 test('the security chip is closed in every start before the data is used', t => {
   const { dir, write } = fixture(t);
-  write('open-state', readFileSync(new URL('../../mkosi.extra/usr/lib/canaveral-os/open-state', import.meta.url), 'utf8')
-    .replaceAll('/sys/', './sys/').replaceAll('/dev/tpmrm0', './tpmrm0').replaceAll('/usr/lib/systemd/', './')
-    .replaceAll('/run/', './run/').replace('/dev/console /dev/tty0', 'console tty0'));
+  for (const name of ['open-state', 'cannot-start']) {
+    write(name, readFileSync(new URL(`../../mkosi.extra/usr/lib/canaveral-os/${name}`, import.meta.url), 'utf8')
+      .replaceAll('/sys/', './sys/').replaceAll('/dev/tpmrm0', './tpmrm0').replaceAll(/\/usr\/lib\/(?:systemd|canaveral-os)\//g, './')
+      .replaceAll('/run/', './run/').replace('/dev/console /dev/tty0', 'console tty0'), 0o755);
+  }
   write('udevadm', '#!/bin/sh\ncat kind\n', 0o755);
   write('sleep', '#!/bin/sh\n', 0o755);
   for (const name of ['systemd-cryptsetup', 'systemctl', 'systemd-pcrextend']) {

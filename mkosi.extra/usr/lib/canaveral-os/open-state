@@ -14,16 +14,7 @@ register=/sys/class/tpm/tpm0/pcr-sha256/15
 # when the image does not have the plug-in it only says that there is no key.
 export SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0
 
-stop() {
-  # The console may be a serial port that nobody watches, so use the screen too.
-  for screen in /dev/console /dev/tty0; do
-    printf '%s\n' '' "$@" '  It tries again in a minute.' >"$screen"
-  done 2>/dev/null
-  sleep 60
-  # A new release has a few tries, and then the one before it starts.
-  systemctl --force reboot
-  exit 1
-}
+stop() { exec /usr/lib/canaveral-os/cannot-start "$@"; }
 
 encrypted=no
 if [ "$(udevadm info --query=property --property=ID_FS_TYPE --value "$disk")" = crypto_LUKS ]; then

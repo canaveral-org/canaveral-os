@@ -28,8 +28,9 @@ function cpioEntry(buffer, offset) {
     throw new Error('Invalid initrd cpio filename');
   }
   const path = utf8.decode(name.subarray(0, terminator));
+  const mode = Number.parseInt(header.slice(8, 16), 16);
   if (path === 'TRAILER!!!' && size !== 0) throw new Error('Invalid initrd cpio trailer');
-  return { path, next: fileEnd };
+  return { path, mode, data: buffer.subarray(align4(nameEnd), fileEnd), next: fileEnd };
 }
 
 // Find a frame boundary without handing the following ukify padding or frame
@@ -54,7 +55,9 @@ function zstdFrameEnd(buffer, start) {
   return end;
 }
 
-export function listInitrdPaths(initrd) {
+// `visit` gets each entry with its contents. A later one replaces an earlier
+// one with the same path.
+export function listInitrdPaths(initrd, visit = () => {}) {
   const paths = new Set();
   function readMembers(buffer, allowZstd) {
     let offset = 0;
@@ -79,8 +82,13 @@ export function listInitrdPaths(initrd) {
       if (offset % 4 !== 0 || (magic !== '070701' && magic !== '070702')) {
         throw new Error(`Unrecognized initrd data at byte ${offset}`);
       }
-      const { path, next } = cpioEntry(buffer, offset);
-      if (path !== 'TRAILER!!!' && path !== '.' && path !== './') paths.add(path.replace(/^\.\//, ''));
+      const { path, mode, data, next } = cpioEntry(buffer, offset);
+      if (path !== 'TRAILER!!!' && path !== '.' && path !== './') {
+        const name = path.replace(/^\.\//, '');
+        paths.add(name);
+        const type = { 0o040000: 'directory', 0o120000: 'symlink' }[mode & 0o170000] ?? 'file';
+        visit({ path: name, type, executable: type === 'file' && (mode & 0o111) !== 0, data });
+      }
       offset = next;
     }
   }

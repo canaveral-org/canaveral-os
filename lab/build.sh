@@ -1,6 +1,9 @@
 #!/bin/sh
 # Build one Canaveral OS release inside the lab VM.
-# Usage: build.sh VERSION [--x86-64] [--broken] [--measure | --policy FILE]
+# Usage: build.sh VERSION [--x86-64] [--product] [--broken] [--measure | --policy FILE]
+# The image has a root shell on its serial console, for the lab scripts. With
+# --product it is the image that people get, and the build fails when it has any
+# way to log in.
 # Output: releases/VERSION/ in the work directory or its pair-x86-64 subdirectory.
 set -eu
 version=${1:-}
@@ -8,6 +11,8 @@ case $version in ''|*[!A-Za-z0-9-]*) echo "invalid version: $version" >&2; exit 
 shift
 target=
 if [ "${1:-}" = --x86-64 ]; then target=x86-64; shift; fi
+lab=--lab
+if [ "${1:-}" = --product ]; then lab=; shift; fi
 broken=${CANAVERAL_OS_BROKEN:-}
 if [ "${1:-}" = --broken ]; then broken=1; shift; fi
 measure=0
@@ -22,7 +27,7 @@ case $#:${1:-} in
       echo "Image policy is missing or unreadable: $policy" >&2
       exit 2
     fi ;;
-  *) echo "usage: build.sh VERSION [--x86-64] [--broken] [--measure | --policy FILE]" >&2; exit 2 ;;
+  *) echo "usage: build.sh VERSION [--x86-64] [--product] [--broken] [--measure | --policy FILE]" >&2; exit 2 ;;
 esac
 src=${CANAVERAL_OS_SRC:-$(cd "$(dirname "$0")/.." && pwd -P)}
 [ -f "$src/mkosi.conf" ] || { echo "Canaveral OS source has no mkosi.conf: $src" >&2; exit 2; }
@@ -106,6 +111,10 @@ cp -R "$src/setup/repart.d" "$src/setup/encrypted.d" "$work/tree/mkosi.setup/"
 # The lab signs with keys of its own, which only this work directory knows.
 [ -e "$keys" ] || sh "$src/tools/signing/make-keys.sh" make "$keys"
 set -- --extra-tree="$keys/image"
+if [ -n "$lab" ]; then
+  cp -R "$src/lab/console" "$work/tree/mkosi.lab"
+  set -- "$@" --extra-tree="$work/tree/mkosi.lab"
+fi
 if [ -n "$daemon" ]; then
   # Registry clients use the system CA bundle and the link's DNS servers.
   # Keep the plain OS baseline independent of the daemon's dependencies.
@@ -169,7 +178,8 @@ if [ -n "$daemon" ]; then variant=daemon; fi
 set -- "$out"/canaveral-*_"$version".raw
 [ -e "$1" ] || shift
 node "$src/lab/check-core-size.mjs" "$variant" "$lab_arch" "$root_slot" "$boot_file" "$@"
-node --no-warnings "$src/lab/check-core-files.mjs" "$root_slot" "$boot_file"
+# shellcheck disable=SC2086 # nothing, or one word
+node --no-warnings "$src/lab/check-core-files.mjs" $lab "$root_slot" "$boot_file" "$@"
 if [ "$measure" = 1 ]; then
   set --
   if [ -n "$policy" ]; then set -- --policy "$policy"; fi
@@ -185,3 +195,6 @@ rm -rf "$release"
 mv "$out" "$release"
 trap - EXIT
 ls -l "$release"
+if [ -n "$lab" ]; then
+  echo "This release has a root shell on its serial console, so it is only for the lab. --product builds the one for real machines."
+fi
