@@ -95,6 +95,9 @@ accept "waiting for approval, in the middle of the download" node update-setting
 rm "$mirror/.fault"
 # The machine gives up a download that hangs after a while. This ends it now.
 mirror_stop; mirror_start
+# It may look again just while the server is away, and then waits for its timer.
+sleep 5
+accept "looking once more" node update-settings "$id" --track dev --install approval
 system "release 2 waits for approval again" '"message":"Release 2 is available and waits for approval'
 expect "the machine did not restart" "$out" "\"bootId\":\"$first\""
 
@@ -172,8 +175,74 @@ echo "ok: canaverald runs again"
 refuse "the same restart again" changed node restart-service "$id" canaveral-core.service --start-id "$core"
 expect "the machine itself stays up" "$(run "cat /proc/sys/kernel/random/boot_id")" "$second"
 
-step "11. shut it down"
-accept "the shutdown" node shut-down "$id" --boot-id "$second"
+step "11. reach it without its cluster"
+# What the installation of a machine leaves on it and with its operator.
+half() { # half FILE private|public, in hexadecimal
+  if [ "$2" = private ]; then openssl pkey -in "$1" -outform DER; else openssl pkey -in "$1" -pubout -outform DER; fi |
+    tail -c 32 | od -An -v -tx1 | tr -d ' \n'
+}
+for who in machine operator stranger; do openssl genpkey -algorithm ed25519 -out "$dir/$who.pem"; done
+machine=$(run "cat /var/lib/canaveral-os/machine-id 2>/dev/null || { tr -d '-' < /proc/sys/kernel/random/uuid > /var/lib/canaveral-os/machine-id && cat /var/lib/canaveral-os/machine-id; }" | tr -d '\r')
+known=$(openssl pkey -in "$dir/operator.pem" -pubout -outform DER | tail -c 32 | base64)
+keys=/run/operator/.local/state/canaveral-core/machines
+saved() { # saved MACHINE-ID OPERATOR, the keys that the CLI uses from now on
+  run "umask 077 && mkdir -p $keys && echo '{\"version\":1,\"id\":\"$1\",\"name\":\"lab\",\"machine\":\"$(half "$dir/machine.pem" public)\",\"operator\":\"$(half "$dir/$2.pem" private)\"}' > $keys/$1.json" ||
+    die "cannot save the keys"
+}
+direct="node --direct 127.0.0.1"
+saved "$machine" operator
+if out=$(run "systemctl is-active canaveral-os-direct.socket"); then die "it listens without the key of an operator"; fi
+echo "ok: a machine without the key of an operator does not listen"
+run "umask 077 && cd /var/lib/canaveral-os && echo $(half "$dir/machine.pem" private) > machine-key && : > operator-keys && systemctl start canaveral-os-direct.socket" ||
+  die "cannot save the key of the machine"
+if out=$(run "systemctl is-active canaveral-os-direct.socket"); then die "it listens with an empty list of operators"; fi
+echo "ok: an empty list of operators changes nothing"
+run "echo 'ed25519 $known lab' > /var/lib/canaveral-os/operator-keys" || die "cannot save the key of the operator"
+# From here on the machine does it by itself, as after an installation.
+offset=$(log_size "$node")
+accept "a restart with the key of an operator" node restart "$id" --boot-id "$second"
+booted 1 "$offset"
+sign_in_again
+saved "$machine" operator
+system "the machine reports its new start" '"state":"current"'
+third=$(boot_id)
+[ -n "$third" ] && [ "$third" != "$second" ] || die "the machine did not restart"
+run "systemctl is-active canaveral-os-direct.socket" >/dev/null || die "it does not listen"
+echo "ok: it listens after the start"
+run "systemctl stop canaveral-core.service" || die "canaverald did not stop"
+if cvl "node system $id" >/dev/null; then die "the cluster still answers"; fi
+look "it shows its version" '"version":"1"' $direct system "$machine"
+expect "it is the same start of the machine" "$out" "\"bootId\":\"$third\""
+look "its services show that canaverald is off" '"name":"canaveral-core.service"[^}]*"state":"inactive"' $direct services "$machine"
+look "its log is there" '"from":"kernel"' $direct log "$machine" --lines 500
+refuse "a restart for another start of the machine" changed $direct restart "$machine" --boot-id "$first"
+if out=$(cvl "$direct show $machine 2>&1"); then die "it answers for the cluster: $out"; fi
+expect "it does nothing for the cluster" "$out" 'only the cluster can do this'
+saved "$machine" stranger
+if out=$(cvl "$direct system $machine 2>&1"); then die "it lets a stranger in: $out"; fi
+expect "it lets no stranger in" "$out" 'no answer from 127.0.0.1:7392 that proves to be this machine'
+saved "$machine" operator
+# What the running process itself sees, not what its unit asks for.
+out=$(run "pid=\$(systemctl show -P MainPID canaveral-os-direct.service) && [ \"\$pid\" -gt 1 ] && [ -n \"\$(ls -A /var/lib/canaveral-core)\" ] && ls -A /proc/\$pid/root/var/lib/canaveral-core && stat -c 'mode %a' /proc/\$pid/root/var/lib/canaveral-core && grep Seccomp: /proc/\$pid/status && systemctl show -P RestrictAddressFamilies canaveral-os-direct.service" | tr -d '\r' | tr -s '\t\n' '  ')
+[ "$out" = "mode 0 Seccomp: 2 AF_UNIX " ] || die "it sees the state of canaverald or may open network sockets: $out"
+echo "ok: it cannot see the state of canaverald and opens no network sockets"
+accept "canaverald starts again" $direct restart-service "$machine" canaveral-core.service
+system "the cluster is back" "\"bootId\":\"$third\""
+out=$(run "journalctl -b -o cat -u canaveral-os-direct.service")
+expect "the log names the key that asked" "$out" '"operator":"lab"'
+run "cd /var/lib/canaveral-os && mv operator-keys keys-away && systemctl stop canaveral-os-direct.service" || die "cannot take the keys away"
+if out=$(cvl "$direct system $machine 2>&1"); then die "it answers without the keys of its operators: $out"; fi
+echo "ok: it does not answer while the keys are gone"
+run "mv /var/lib/canaveral-os/keys-away /var/lib/canaveral-os/operator-keys" || die "cannot put the keys back"
+_k=0
+until out=$(cvl "$direct system $machine 2>&1"); do
+  _k=$((_k + 1)); [ "$_k" -lt 30 ] || die "it does not answer when the keys are back: $out"
+  sleep 3
+done
+echo "ok: it answers again when the keys are back"
+
+step "12. shut it down"
+accept "the shutdown" node shut-down "$id" --boot-id "$third"
 for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
 [ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
 echo "ok: the machine is off"
