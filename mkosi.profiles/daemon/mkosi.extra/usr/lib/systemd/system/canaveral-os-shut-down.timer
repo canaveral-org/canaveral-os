@@ -1,0 +1,9 @@
+[Unit]
+Description=Shut the machine down in a moment
+# Whoever asked still gets the answer.
+
+[Timer]
+OnActiveSec=3s
+AccuracySec=100ms
+# If that fails, the next request starts this again.
+RemainAfterElapse=no
