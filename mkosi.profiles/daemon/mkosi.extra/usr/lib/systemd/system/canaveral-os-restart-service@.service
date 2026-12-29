@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart %i
+
+[Service]
+Type=oneshot
+# A failed service has no start left to try after a few failures in a row.
+ExecStartPre=-/usr/bin/systemctl reset-failed %i.service
+ExecStart=/usr/bin/systemctl --no-block restart %i.service

@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart %i in a moment
+# Whoever asked still gets the answer, also when this is canaverald itself.
+
+[Timer]
+OnActiveSec=1s
+AccuracySec=100ms
+RemainAfterElapse=no
