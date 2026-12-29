@@ -186,4 +186,22 @@ expect "the cluster hears from the same node" "$out" 'contact established'
 [ "$(cluster_cli node list | jq '[.items[] | select(.name == "node-1")] | length')" = 1 ] || die "the cluster has another node"
 [ "$other" = "$(digest "$dir/other.raw")" ] || die "the installation changed the other disk"
 
+step "6. reach the machine without its cluster"
+cluster_stop
+sleep 5
+address=$(run "cat /run/systemd/netif/leases/*" | sed -n "s/^ADDRESS=\\(192\\.0\\.2\\.[0-9]*\\).*/\\1/p" | head -n 1)
+[ -n "$address" ] || die "the machine has no address"
+direct() { env -i "PATH=$PATH" "HOME=$dir/home" "$CANAVERAL_OS_CLI" --output json node --direct "$address" "$@" 2>&1; }
+id=$(jq -r .id "$file")
+out=$(direct system "$id") || die "the machine does not answer: $out"
+expect "the machine answers its operator" "$out" "\"health\":{[^}]*\"state\":\"healthy\""
+# The key of before the second installation opens nothing any more.
+mv "$file" "$dir/good.json"
+mv "$(dirname "$file")/$id.previous" "$file" || die "the key of before is gone"
+if out=$(direct system "$id"); then die "the key of before still works: $out"; fi
+echo "ok: the key of before the second installation is refused: $out"
+mv "$dir/good.json" "$file"
+out=$(direct system "$id") || die "the right key does not work any more: $out"
+echo "ok: the right key still works"
+
 step "PASS"
