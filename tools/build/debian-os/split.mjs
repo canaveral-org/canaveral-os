@@ -153,8 +153,10 @@ execFileSync('sh', ['-euc', `cd "$1"; find . -mindepth 1 -print0 | LC_ALL=C sort
   zstd -q -19 -T0 --rm "$2/core.cpio" -o "$3"`, 'sh', initrd, work, join(artifacts, 'io.mkosi.initrd/core.initrd')],
 { stdio: 'inherit' });
 
-// 4. The core image.
-const kept = coreFiles(root, staged);
+// 4. The core image. Only the lab build puts the root console here.
+const lab = existsSync(join(process.env.SRCDIR, 'mkosi.lab'));
+const kept = coreFiles(root, staged, { lab });
+if (lab) writeFileSync(inside('/usr/lib/os-release'), 'VARIANT_ID=lab\n', { flag: 'a' });
 const isNotice = path => path.startsWith('/usr/share/doc/');
 const needed = notices([...kept.keys()].filter(path => !isNotice(path)));
 for (const path of kept.keys()) if (isNotice(path) && !needed.has(path)) kept.delete(path);
@@ -186,6 +188,7 @@ for (const [path, { need, reason }] of kept) {
 }
 report.packages = [...shippedPackages.values()].map(entry => ({ ...entry, reasons: [...entry.reasons] }))
   .sort((a, b) => a.name.localeCompare(b.name));
+report.lab = lab;
 report.core = { modules: plan.core.size, firmware: coreFirmware.files, missingFirmware: coreFirmware.missing, files: kept.size };
 writeFileSync(join(output, 'split.json'), JSON.stringify(report, null, 2));
 rmSync(work, { recursive: true });

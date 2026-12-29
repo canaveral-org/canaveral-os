@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { coreFiles, earlyFiles, packFiles, unexpectedEarlyPaths } from './debian-os/core-files.mjs';
+import { coreFiles, earlyFiles, labPrograms, packFiles, unexpectedEarlyPaths } from './debian-os/core-files.mjs';
 import { driverGroup, planDrivers } from './debian-os/drivers.mjs';
 import { readElf } from './debian-os/elf.mjs';
 import { selectFirmware } from './debian-os/firmware.mjs';
 import { rootEntries } from './debian-os/inventory.mjs';
+import { filesIn, logins } from './debian-os/logins.mjs';
 
 const libraries = '/usr/lib/aarch64-linux-gnu';
 const units = '/usr/lib/systemd/system';
@@ -136,6 +137,106 @@ test('drops services without their program, with their links, sockets and settin
   link(`${units}/ctrl-alt-del.target`, 'reboot.target');
   assert.deepEqual([...coreFiles(root, entries()).keys()].filter(path => path.includes('/system/')).sort(), [
     '/etc/systemd/system/multi-user.target.wants/kept.service', `${units}/bare-name.service`, `${units}/kept.service`, `${units}/kept.socket`]);
+});
+
+test('only an image for the lab has a root console', t => {
+  const { root, write, entries } = tree(t);
+  for (const name of ['bash', 'dash', 'wc']) write(`/usr/bin/${name}`, elf(), 0o755);
+  write('/usr/lib/systemd/system-generators/systemd-getty-generator', elf(), 0o755);
+  write(`${units}/serial-getty@.service`, '[Service]\nExecStart=-/sbin/agetty\n');
+  write(`${units}/serial-getty@ttyS0.service.d/lab-shell.conf`, '[Service]\nExecStart=\nExecStart=-/bin/bash\n');
+  assert.deepEqual([...coreFiles(root, entries()).keys()], ['/usr/bin/dash']);
+  assert.deepEqual([...coreFiles(root, entries(), { lab: true }).keys()].sort(), entries().filter(({ type }) => type !== 'directory').map(({ path }) => path).sort());
+  assert.deepEqual(logins(entries(), filesIn(root), 'root=/dev/mapper/root ro systemd.import_credentials=no').sort(), ['Gives a shell or a login: /usr/bin/bash',
+    'Gives a shell or a login: /usr/lib/systemd/system-generators/systemd-getty-generator',
+    `Starts a shell or a login: ${units}/serial-getty@.service`, `Starts a shell or a login: ${units}/serial-getty@ttyS0.service.d/lab-shell.conf`]);
+});
+
+test('the scripts of the system use no program that only the lab has', () => {
+  const extra = fileURLToPath(new URL('../../mkosi.extra', import.meta.url));
+  const used = new RegExp(`(?:^|[|;&(\`{!]|\\b(?:if|then|do|else|while|until|exec|xargs))\\s*(?:${labPrograms.join('|')})(?=\\s|$)`, 'm');
+  let scripts = 0;
+  for (const { path, type, executable } of rootEntries(extra)) {
+    if (type !== 'file' || !executable) continue;
+    const text = readFileSync(join(extra, path), 'utf8');
+    if (!text.startsWith('#!')) continue;
+    scripts += 1;
+    assert.doesNotMatch(text.replace(/^\s*#.*$/gm, ''), used, path);
+  }
+  assert.ok(scripts > 5);
+  assert.match('a | wc -l', used);
+});
+
+test('finds every way to log in', t => {
+  const { root, write, link, entries } = tree(t);
+  const settings = 'root=/dev/mapper/root ro console=ttyS0 panic=10 systemd.import_credentials=no systemd.verity_root_data=/dev/x';
+  write('/usr/bin/dash', elf(), 0o755);
+  write('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\n');
+  write('/etc/shadow', 'root:*:20000:0:99999:7:::\ncanaveral-core:!*:20000::::::\n');
+  write('/etc/gshadow', 'root:*::\nsystemd-journal:!*::\nstaff:::\n');
+  // The units of the image itself, which have to pass.
+  for (const folder of ['mkosi.extra', 'mkosi.profiles/daemon/mkosi.extra']) {
+    const own = new URL(`../../${folder}/usr/lib/systemd/system/`, import.meta.url);
+    for (const name of readdirSync(own).filter(name => name.endsWith('.service'))) write(`${units}/${name}`, readFileSync(new URL(name, own)));
+  }
+  write(`${units}/quiet.service`, '[Service]\nStandardInput=null\n');
+  write('/usr/share/doc/login/copyright', 'text');
+  assert.deepEqual(logins(entries(), filesIn(root), settings), []);
+
+  const added = {
+    '/usr/sbin/sshd': 'Gives a shell', '/usr/sbin/agetty': 'Gives a shell', '/usr/bin/su': 'Gives a shell', '/usr/bin/sudo': 'Gives a shell',
+    '/usr/lib/canaveral-setup/bash': 'Gives a shell', '/usr/lib/systemd/systemd-sulogin-shell': 'Gives a shell', '/usr/lib/systemd/system-generators/systemd-debug-generator': 'Gives a shell',
+    '/root/.ssh/authorized_keys': 'Lets somebody log in', '/etc/pam.d/login': 'Lets somebody log in',
+    [`${units}/debug-shell.service`]: 'Starts a shell', '/etc/systemd/system/getty.target.wants/getty@tty1.service': 'Starts a shell',
+  };
+  for (const [path, why] of Object.entries(added)) {
+    write(path, '', why === 'Gives a shell' ? 0o755 : 0o644);
+    assert.deepEqual(logins(entries(), filesIn(root), settings).map(line => line.replace(/ or a login/, '')), [`${why}: ${path}`]);
+    rmSync(join(root, path));
+  }
+  link('/usr/bin/bash', 'dash');
+  assert.match(logins(entries(), filesIn(root), settings).join(), /\/usr\/bin\/bash/);
+  rmSync(join(root, '/usr/bin/bash'));
+  for (const input of ['StandardInput=tty', 'StandardInput = tty-force', '  StandardInput=\\\n  tty', '# what it reads \\\nStandardInput=tty', 'StandardInput=\\\n; not this\n  tty',
+    'ExecStartPre=sh -c "exec sh </dev/console"', 'ExecStart=sh -c "exec sh <>/dev/ttyS0"', `ExecStart=sh -c "exec sh < '/dev/tty1'"`, 'StandardInput=socket', 'StandardInput=file:/dev/tty1', 'StandardInput=file:/run/../dev/tty1', 'TTYPath=/dev/tty2']) {
+    write(`${units}/new.service`, `[Service]\nExecStart=/bin/sh\n${input}\n`);
+    assert.deepEqual(logins(entries(), filesIn(root), settings), [`Reads from a keyboard: ${units}/new.service`]);
+  }
+  rmSync(join(root, units, 'new.service'));
+  for (const [unit, program] of [
+    ['canaveral-screen.service', '/bin/sh'],
+    ['canaveral-connection@.service', '/usr/lib/canaveral-os/canaveral-connection-x'],
+    ['canaveral-os-control@.service', '/usr/lib/canaveral-core/canaverald run'],
+    ['canaveral-os-direct.service', '/usr/lib/canaveral-core/canaverald --machine-direct run'],
+  ]) {
+    write(`${units}/${unit}.d/new.conf`, `[Service]\nExecStart=\nExecStart=${program}\n`);
+    assert.deepEqual(logins(entries(), filesIn(root), settings), [`Starts another program than its own: ${units}/${unit}.d/new.conf`]);
+    rmSync(join(root, units, `${unit}.d/new.conf`));
+  }
+  for (const unit of ['canaveral-.service', 'service']) {
+    write(`${units}/${unit}.d/new.conf`, '[Service]\nExecStart =\nExecStart = /bin/sh\n');
+    assert.deepEqual(logins(entries(), filesIn(root), settings), [`Starts a program in many services: ${units}/${unit}.d/new.conf`]);
+    rmSync(join(root, units, `${unit}.d/new.conf`));
+  }
+  for (const [value, bad] of [['no', false], ['yes', true]]) {
+    write('/usr/lib/systemd/system.conf.d/new.conf', `[Manager]\nCrashAction=reboot\nCrashShell=${value}\n`);
+    assert.deepEqual(logins(entries(), filesIn(root), settings), bad ? ['Gives a shell after a crash: /usr/lib/systemd/system.conf.d/new.conf'] : []);
+  }
+  rmSync(join(root, '/usr/lib/systemd/system.conf.d/new.conf'));
+  for (const password of ['', '$y$j9T$abc']) {
+    write('/etc/shadow', `root:${password}:20000:0:99999:7:::\n`);
+    assert.deepEqual(logins(entries(), filesIn(root), settings), ['Has a password, or needs none: root in /etc/shadow']);
+  }
+  write('/etc/shadow', 'root:!:20000::::::\n');
+  for (const option of ['init=/bin/sh', 'rdinit=/bin/sh', 'systemd.debug_shell', 'systemd.crash_shell', 'systemd.unit=rescue.target', 'rescue', '1', '-b', 'rd.break',
+    'systemd.run=/bin/x', 'systemd.import_credentials=yes', 'systemd.import-credentials', 'rd.systemd.debug-shell=1', '"systemd.debug-shell"', 'kgdboc=ttyS0']) {
+    const shown = option.replaceAll('"', '').replace(/^[^=]+/, name => name.replaceAll('-', '_'));
+    assert.deepEqual(logins(entries(), filesIn(root), `${settings} ${option}`), [`Starts something else than the system: kernel option ${shown}`]);
+  }
+  const without = settings.replace('systemd.import_credentials=no', '');
+  assert.match(logins(entries(), filesIn(root), without).join(), /^Takes settings from the boot partition/);
+  // A pack has no kernel options.
+  assert.deepEqual(logins(entries(), filesIn(root)), []);
 });
 
 test('early boot has no shell and accepts no path without a reason', t => {

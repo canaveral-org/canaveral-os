@@ -1,0 +1,10 @@
+[Unit]
+Description=Say that this machine cannot start, and restart it
+# In the place of the shell that Debian gives to somebody at the keyboard.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/canaveral-os/cannot-start
