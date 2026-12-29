@@ -235,14 +235,16 @@ test('a release that failed here is skipped, also after its files are gone', t =
 });
 
 test('the user can go back to the previous release, and the machine stays there', t => {
-  const { dir, disk, settings, list, refuses, update, boots, read } = machine(t);
+  const { dir, write, disk, settings, list, refuses, update, boots, read } = machine(t);
   settings(['track=dev']);
   list('canaveral-dev_20261227.4.boot-x86-64.efi', future);
   assert.deepEqual(update('--go-back').report.message, 'There is no previous release on this machine.');
   disk('20261226.1', '20261227.4');
   assert.equal(refuses(/is the newest/, 'idle').previousVersion, '20261226.1');
   // Its files can be damaged by now, so it gets tries like a new one.
+  write('var/canaveral-os/memory-packs', 'network\nstorage\n');
   const back = update('--go-back');
+  assert.equal(existsSync(join(dir, 'var/canaveral-os/memory-packs')), false);
   assert.deepEqual([back.restarts, back.report.state, back.report.message], [true, 'restart-needed', 'Going back to release 20261226.1.']);
   assert.deepEqual(boots(), ['20261226.1+3-0', '20261227.4+0-10']);
   assert.equal(read('var/canaveral-os/skipped'), '20261227.4\n');
@@ -374,13 +376,15 @@ test('nothing unchecked gets into the status file', t => {
 });
 
 test('a machine takes an older release only when the user asks for it', t => {
-  const { disk, settings, list, refuses, update, boots, read } = machine(t);
+  const { dir, write, disk, settings, list, refuses, update, boots, read } = machine(t);
+  const keepsPacks = () => existsSync(join(dir, 'var/canaveral-os/memory-packs'));
   list('canaveral-stable_20261226.1.boot-x86-64.efi', future);
   settings(['track=stable', 'install=at-once']);
   refuses(/The newest release of the stable track is 20261226\.1, older than 20261227\.4\. This machine waits for a newer one/, 'waiting');
   settings(['track=stable', 'install=at-once', 'older=yes']);
+  write('var/canaveral-os/memory-packs', 'network\n');
   const result = update();
-  assert.deepEqual([result.installs, result.restarts], ['20261226.1', true]);
+  assert.deepEqual([result.installs, result.restarts, keepsPacks()], ['20261226.1', true, true]);
   // The boot loader prefers the newest release that has tries left.
   assert.deepEqual(boots(), ['20261227.4+0-10']);
   assert.equal(read('var/canaveral-os/update.conf'), 'track=stable\ninstall=at-once\n');
@@ -388,7 +392,10 @@ test('a machine takes an older release only when the user asks for it', t => {
   for (const name of ['20261226.1', '20261226.1+0-3', '20261226.1+0-10']) {
     disk(name, '20261227.4');
     settings(['track=stable', 'install=at-once', 'older=yes']);
+    write('var/canaveral-os/memory-packs', 'network\n');
     assert.deepEqual([update().restarts, boots()], [true, ['20261226.1+3-0', '20261227.4+0-10']], name);
+    // One that worked here can have fewer driver packs.
+    assert.equal(keepsPacks(), name.endsWith('+0-3'), name);
   }
 });
 

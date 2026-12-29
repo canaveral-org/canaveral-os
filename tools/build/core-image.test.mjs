@@ -206,6 +206,8 @@ test('finds every way to log in', t => {
   for (const [unit, program] of [
     ['canaveral-screen.service', '/bin/sh'],
     ['canaveral-connection@.service', '/usr/lib/canaveral-os/canaveral-connection-x'],
+    // systemd starts what comes after a semicolon as well.
+    ['canaveral-screen.service', '/usr/lib/canaveral-os/canaveral-connection screen ; /bin/sh'],
     ['canaveral-network@.service', '/bin/sh'],
     ['canaveral-os-control@.service', '/usr/lib/canaveral-core/canaverald run'],
     ['canaveral-os-direct.service', '/usr/lib/canaveral-core/canaverald --machine-direct run'],

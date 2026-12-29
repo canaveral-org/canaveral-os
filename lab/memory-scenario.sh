@@ -9,7 +9,8 @@
 #            changes, and the machine keeps running without the stick
 #   disk     the data stays on the disk through an update and a failed one, and
 #            another disk with the same names does not change
-#   packs    an update without a driver pack that the machine uses falls back
+#   packs    an update without a driver pack that the machine uses falls back.
+#            Going back to a release with fewer packs works
 #   missing  the disk has lost its data partition, so the machine does not start
 #   addon    the file that says where the data is is gone, incomplete or that of
 #            a stick, so the machine does not start
@@ -160,6 +161,26 @@ packs() {
   out=$(run "ls -1 /efi/EFI/Linux; cat /var/lib/canaveral-marker"); printf '%s\n' "$out"
   expect "release 2 has no tries left" "$out" '^canaveral_2+0-3\.efi$'
   expect "the data survived" "$out" '^node-state-survives$'
+
+  step "packs: go back to a release with fewer driver packs"
+  fresh; mirror_stop; rm -rf "$work/mirror"; mirror_start
+  disk_from 1/canaveral-memory-disk_1.raw own
+  sh "$(dirname "$0")/memory.sh" 2 network storage >/dev/null
+  publish 2
+  sh "$(dirname "$0")/memory.sh" 2 >/dev/null
+  # shellcheck disable=SC2046 # several options
+  node_bare "$node" -nic user,model=virtio-net-pci -device virtio-scsi-pci $(scsi own 1)
+  booted 1 0
+  follow_by_hand dev
+  update
+  reboot_node; booted 2 "$reboot_off"
+  blessed 2
+  expect "it learns the new pack" "$(run "echo packs: \$(cat /var/lib/canaveral-os/memory-packs)")" '^packs: network storage$'
+  run "systemctl start canaveral-os-go-back.service" >/dev/null || die "the machine does not go back"
+  reboot_node; booted 1 "$reboot_off"
+  blessed 1
+  expect "release 1 works again" "$(run "ls -1 /efi/EFI/Linux")" '^canaveral_1\.efi$'
+  expect "and it knows only its own packs" "$(run "echo packs: \$(cat /var/lib/canaveral-os/memory-packs)")" '^packs: network$'
 }
 
 # The machine says TEXT, does nothing else, and tries again.
@@ -236,7 +257,10 @@ damaged() {
   network_start damaged.efi
   node_wait "$node" "canaveral-health: " 0 "$boot_limit" || die "the machine says nothing about its health"
   rm "$releases/1/damaged.efi"
-  expect "it notices the damage" "$(node_log "$node" 0)" 'canaveral-health: FAIL: the system partition is damaged or was changed'
+  # The kernel complains at the same moment, and then its message can land in
+  # the middle of this line. This puts the two halves together again.
+  said=$(node_log "$node" 0 | awk '{ if (match($0, /.\[ *[0-9]+\.[0-9]+\] /)) printf "%s", substr($0, 1, RSTART); else print }')
+  expect "it notices the damage" "$said" 'canaveral-health: FAIL: the system partition is damaged or was changed'
 }
 
 rejoin() {
