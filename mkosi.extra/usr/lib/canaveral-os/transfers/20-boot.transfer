@@ -5,7 +5,7 @@ ProtectVersion=%A
 [Source]
 Type=url-file
 Path={folder}
-MatchPattern=canaveral-{track}_@v.boot-%a.efi
+MatchPattern=canaveral-{track}_@v.{form}-%a.efi
 
 [Target]
 Type=regular-file

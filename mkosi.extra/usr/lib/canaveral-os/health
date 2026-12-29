@@ -12,7 +12,7 @@ report() {
 }
 # Until a new release passes this check, the name of its boot file also holds
 # its tries. systemd-bless-boot cannot tell when the EFI variables are missing.
-on_trial() { [ ! -e "/efi/EFI/Linux/canaveral_${IMAGE_VERSION:-}.efi" ]; }
+on_trial() { [ "$keeps" != none ] && [ ! -e "/efi/EFI/Linux/canaveral_${IMAGE_VERSION:-}.efi" ]; }
 # A failure restarts the machine. That uses up a try of a new release, so the
 # machine ends up on the one that worked. Any other release has nothing to fall
 # back to and would only keep restarting, so it stays up.
@@ -23,23 +23,35 @@ fail() {
   say "this release is not on trial, so the machine stays up"
   exit 0
 }
+# What a system that runs from memory keeps: disk or none.
+keeps=$(sed -n 's/.*canaveral\.state=\([a-z]*\).*/\1/p' /proc/cmdline)
 # shellcheck source=/dev/null
 . /usr/lib/os-release
 [ -n "${IMAGE_VERSION:-}" ] || fail "no IMAGE_VERSION"
 findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"
-# / lies on a device that checks the slot. The kernel lists the partitions below it.
 root=/sys/dev/block/$(findmnt -rn -o MAJ:MIN /)
-grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
-var=$(findmnt -rn -o SOURCE /var)
-encrypted=$(cat /run/canaveral-os/encrypted)
-[ "$var" -ef /dev/canaveral/state ] || fail "/var is not the state partition"
-[ "$encrypted" != yes ] || [ "$var" -ef /dev/mapper/canaveral-state ] || fail "/var is not the encrypted data"
 # The installer itself can be damaged, so the partition with its settings counts too.
 is_medium() { [ -e /usr/lib/canaveral-setup/canaveral-setup ] || [ -e /dev/canaveral/canaveral-medium ]; }
 warning=
 warn() { warning=${warning:+$warning, and }$1; say "warning: $1$2"; }
-is_medium || [ "$encrypted" = yes ] ||
-  warn "the data of this machine is not encrypted" ""
+if [ -n "$keeps" ]; then
+  # The file came with the boot file. It is gone from the file system, but not
+  # from memory. / lies on a device that checks it.
+  cat "$root"/slaves/*/loop/backing_file 2>/dev/null | grep -Fqx '/canaveral/root.erofs (deleted)' || fail "root is not in memory"
+else
+  # / lies on a device that checks the slot. The kernel lists the partitions below it.
+  grep -qx "PARTNAME=canaveral_$IMAGE_VERSION" "$root"/slaves/*/uevent || fail "root is not slot canaveral_$IMAGE_VERSION"
+fi
+if [ "$keeps" = none ]; then
+  [ "$(findmnt -rn -o FSTYPE /var)" = tmpfs ] || fail "/var is not in memory"
+else
+  var=$(findmnt -rn -o SOURCE /var)
+  encrypted=$(cat /run/canaveral-os/encrypted)
+  [ "$var" -ef /dev/canaveral/state ] || fail "/var is not the state partition"
+  [ "$encrypted" != yes ] || [ "$var" -ef /dev/mapper/canaveral-state ] || fail "/var is not the encrypted data"
+  is_medium || [ "$encrypted" = yes ] ||
+    warn "the data of this machine is not encrypted" ""
+fi
 # The lab builds a release that has to fail.
 # shellcheck source=/dev/null
 if [ -e /usr/lib/canaveral-os/break-health ]; then . /usr/lib/canaveral-os/break-health; fail "release $IMAGE_VERSION was built to fail its probe"; fi
@@ -50,8 +62,19 @@ cat "/dev/$(sed -n 's/^DEVNAME=//p' "$root/uevent")" > /dev/null || fail "the sy
 # A machine keeps the driver packs it was installed with. A new release that
 # cannot use them may lack its network, so it falls back. A release that already
 # worked has nothing to fall back to and stays up.
+packs=/run/canaveral-os/driver-packs
+[ -d "$packs" ] || packs=/var/lib/canaveral-os/driver-packs
+# The boot file of a system in memory brings its own, and the next one may bring
+# others.
+had=/var/lib/canaveral-os/memory-packs
+brings() { set -- "$packs/canaveral-${1}_"*.raw; [ -e "$1" ]; }
+if [ "$keeps" = disk ] && [ -e "$had" ] && on_trial; then
+  while read -r name; do
+    brings "$name" || fail "this release has no driver pack $name, which this machine uses"
+  done < "$had"
+fi
 for name in network storage wifi; do
-  for pack in /var/lib/canaveral-os/driver-packs/canaveral-"$name"_*.raw; do
+  for pack in "$packs"/canaveral-"$name"_*.raw; do
     [ -e "$pack" ] || continue
     [ ! -e "/usr/lib/extension-release.d/extension-release.canaveral-${name}_$IMAGE_VERSION" ] || break
     if on_trial; then fail "driver pack $name is not active"; fi
@@ -100,5 +123,11 @@ if [ "${CANAVERAL_HEALTH_CORE:-0}" = 1 ]; then
   detail=' with canaverald'
 fi
 
+if [ "$keeps" = disk ]; then
+  for name in network storage wifi; do
+    ! brings "$name" || echo "$name"
+  done > "$had.new"
+  mv "$had.new" "$had"
+fi
 report healthy "$warning"
 say "OK release $IMAGE_VERSION$detail"

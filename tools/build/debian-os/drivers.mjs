@@ -29,13 +29,14 @@ const rules = [
   [/^drivers\/(?:block\/(?:virtio_blk|xen-blkfront)|scsi\/(?:virtio_scsi|vmw_pvscsi|hv_storvsc|xen-scsifront)|hv\/hv_(?:vmbus|utils)|virtio\/virtio(?:_ring|_mmio|_pci(?:_modern_dev|_legacy_dev)?)?|char\/hw_random\/virtio-rng)$/, 'boot', 'System disks and buses of virtual machines'],
   [/^drivers\/usb\/(?:storage\/(?:usb-storage|uas)|common\/.+|core\/usbcore|host\/(?:[eoux]hci-.+|fsl-mph-dr-of)|dwc3\/dwc3(?:-pci)?)$/, 'boot', 'USB install media, disks, keyboards and network adapters'],
   [/^(?:fs\/erofs\/erofs|drivers\/md\/dm-(?:mod|verity))$/, 'boot', 'The system partitions, checked while they are read'],
+  [/^drivers\/block\/loop$/, 'boot', 'A system that runs from memory'],
   [/^fs\/(?:ext4\/ext4|jbd2\/jbd2|mbcache|overlayfs\/overlay)$/, 'core', 'The state partition and extension images'],
   [/^fs\/autofs\/autofs4$/, 'core', 'Mount the EFI system partition when it is used'],
   // The ESP uses VFAT defaults. Linux requests the code page and charset
   // at mount time, so they are absent from the hard module dependencies.
   [/^fs\/(?:fat\/(?:fat|vfat)|nls\/nls_(?:base|cp437|ascii))$/, 'core', 'Mount the EFI system partition for boot image updates'],
   [/^fs\/efivarfs\/efivarfs$/, 'boot', 'Read which disk the machine started from, and the tries of a new release'],
-  [/^drivers\/(?:block\/loop|md\/dm-(?:crypt|bufio|integrity))$/, 'core', 'Extension images, volumes and disk encryption'],
+  [/^drivers\/md\/dm-(?:crypt|bufio|integrity)$/, 'core', 'Volumes and disk encryption'],
   [/^(?:arch\/(?:arm64|x86)\/crypto|crypto|lib)\//, 'core', 'Ciphers and checksums that filesystems, the mesh and disk encryption request by name'],
 
   // The node network.

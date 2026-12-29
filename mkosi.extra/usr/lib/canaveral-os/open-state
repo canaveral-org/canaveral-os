@@ -7,6 +7,7 @@
 # also when the data is not encrypted. Otherwise somebody could put another
 # partition in the place of this one, start their own programs from there, and
 # then ask the chip for the key.
+# With the word `nothing` this machine has no data. It then only does that.
 set -u
 disk=/dev/canaveral/canaveral-var
 register=/sys/class/tpm/tpm0/pcr-sha256/15
@@ -17,7 +18,7 @@ export SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0
 stop() { exec /usr/lib/canaveral-os/cannot-start "$@"; }
 
 encrypted=no
-if [ "$(udevadm info --query=property --property=ID_FS_TYPE --value "$disk")" = crypto_LUKS ]; then
+if [ "${1:-}" != nothing ] && [ "$(udevadm info --query=property --property=ID_FS_TYPE --value "$disk")" = crypto_LUKS ]; then
   encrypted=yes
   said=$(systemd-cryptsetup attach canaveral-state "$disk" - tpm2-device=auto,headless=true 2>&1) || stop \
     'canaveral: this machine cannot unlock its data, so it does not start.' \
@@ -41,5 +42,6 @@ elif [ ! -e /dev/tpmrm0 ] && [ -e /sys/firmware/acpi/tables/TPM2 ]; then
   echo 'canaveral: warning: the security chip of this machine does not answer, so this start did not close it' >/dev/console
 fi
 
+[ "${1:-}" != nothing ] || exit 0
 mkdir -p /run/canaveral-os
 echo "$encrypted" > /run/canaveral-os/encrypted
