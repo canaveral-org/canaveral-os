@@ -1,5 +1,6 @@
 use crate::{
-    answer::knows,
+    answer::{all_followed, knows, own_followed},
+    change::{Changes, State, Wanted},
     screen::Screen,
     settings::{load, replace, wifi_file, Fixed, Settings, Wifi},
     status::{routers, Adapter, Status},
@@ -300,4 +301,86 @@ fn there_is_no_request_for_anything_else() {
     ] {
         assert!(serde_json::from_str::<Request>(request).is_err(), "{request}");
     }
+}
+
+#[test]
+fn settings_from_the_network_keep_the_wifi_network_of_their_adapter() {
+    let wanted = |port: &str, address: Option<&str>| Wanted {
+        port: port.into(),
+        address: address.map(Into::into),
+        router: address.map(|_| "192.0.2.1".parse().unwrap()),
+        name_servers: vec!["192.0.2.53".parse().unwrap()],
+    };
+    let now = Settings {
+        adapter: RADIO.into(),
+        wifi: Some(Wifi { network: "486f6d65".into(), password: Some("password123".into()) }),
+        fixed: None,
+        dns: vec![],
+    };
+    let fixed = wanted(RADIO, Some("192.0.2.20/24")).settings(Some(&now)).unwrap();
+    assert_eq!(fixed.wifi, now.wifi);
+    assert_eq!(fixed.fixed, settings("192.0.2.20", 24, Some("192.0.2.1")).fixed);
+    assert_eq!(wanted(PORT, None).settings(Some(&now)).unwrap().wifi, None);
+    // What goes back to the operator has no password.
+    let shown = serde_json::to_string(&Wanted::from(&fixed)).unwrap();
+    assert!(shown.contains("192.0.2.20/24") && !shown.contains("password"), "{shown}");
+    for wrong in ["192.0.2.20", "192.0.2.0/24", "192.0.3.20/24", "192.0.2.20/24\nGateway=192.0.2.9"] {
+        assert!(wanted(PORT, Some(wrong)).settings(None).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn one_change_runs_at_a_time_and_a_repeat_starts_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let changes = Changes(folder.path().join("network.json"));
+    let state = |state| changes.write(&crate::change::Change { state, ..changes.last().unwrap() }).unwrap();
+    assert_eq!(changes.known("a"), None);
+    assert_eq!(changes.begin("a", "1").unwrap(), Some(()));
+    assert_eq!(changes.last().unwrap().state, State::Trying);
+    assert_eq!(changes.known("a"), Some(true));
+    state(State::Waiting);
+    assert_eq!(changes.known("a"), Some(true));
+    assert_eq!(changes.known("b"), None);
+    assert_eq!(changes.begin("b", "2").unwrap(), None);
+    assert_eq!(changes.last().unwrap().run, "1");
+    state(State::Undone);
+    assert_eq!(changes.known("a"), Some(false));
+    assert_eq!(changes.begin("b", "2").unwrap(), Some(()));
+    assert_eq!(changes.last().unwrap().id, "b");
+    assert_eq!(changes.known("a"), None);
+}
+
+#[test]
+fn a_machine_that_cannot_go_back_yet_keeps_nothing_and_tries_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let changes = Changes(folder.path().join("network.json"));
+    let last = || changes.last().unwrap();
+    let broken = || Err(std::io::Error::other("no answer"));
+    changes.begin("a", "1").unwrap();
+    changes.write(&crate::change::Change { state: State::Waiting, ..last() }).unwrap();
+    changes.go_back("a", "Too late.", broken).unwrap_err();
+    // `keep` takes only a change that waits, and another one can begin.
+    assert_eq!((last().state, last().in_use), (State::Undone, true));
+    assert_eq!(last().message.as_deref(), Some("Too late."));
+    changes.go_back("a", "Too late.", || Ok(())).unwrap();
+    assert_eq!((last().state, last().in_use), (State::Undone, false));
+    changes.go_back("a", "Again.", || panic!("it is back already")).unwrap();
+
+    changes.begin("b", "2").unwrap();
+    changes.go_back("b", "Too late.", broken).unwrap_err();
+    assert_eq!(changes.begin("c", "3").unwrap(), Some(()));
+    changes.go_back("b", "Too late.", || panic!("another change runs")).unwrap();
+    assert_eq!((last().id.as_str(), last().state), ("c", State::Trying));
+}
+
+#[test]
+fn a_late_wifi_adapter_stops_new_settings_but_not_the_way_back() {
+    let late = || vec![(RADIO.to_owned(), std::io::Error::from(std::io::ErrorKind::TimedOut))];
+    let cable = settings("192.0.2.5", 24, None);
+    let radio = Settings { adapter: RADIO.into(), ..cable.clone() };
+    assert!(all_followed(late()).is_err());
+    assert!(all_followed(vec![]).is_ok());
+    assert!(own_followed(None, late()).is_ok());
+    assert!(own_followed(Some(&cable), late()).is_ok());
+    assert!(own_followed(Some(&radio), late()).is_err());
 }

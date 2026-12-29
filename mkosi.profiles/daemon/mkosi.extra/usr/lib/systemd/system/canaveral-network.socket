@@ -1,0 +1,18 @@
+[Unit]
+Description=Network settings that an operator sends through canaverald
+# canaverald --machine-control is the only one that connects here. The screen
+# of the machine has a socket of its own.
+ConditionPathExists=/usr/lib/canaveral-core/canaverald
+
+[Socket]
+ListenStream=/run/canaveral-os/network.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+# One of them can try settings for minutes.
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
