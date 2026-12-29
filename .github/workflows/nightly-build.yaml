@@ -20,6 +20,7 @@ jobs:
       go: ${{ steps.plan.outputs.go }}
       version: ${{ steps.plan.outputs.version }}
       from: ${{ steps.plan.outputs.from }}
+      after: ${{ steps.plan.outputs.after }}
       commit: ${{ steps.plan.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -49,13 +50,14 @@ jobs:
           compression-level: 0
           retention-days: 3
       - name: Get the release that the trial updates from
-        if: steps.plan.outputs.from != ''
+        if: steps.plan.outputs.go == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           FROM: ${{ steps.plan.outputs.from }}
-        run: node tools/release/release.mjs fetch nightly "$FROM" previous
+          TRACK: ${{ steps.plan.outputs.track }}
+        run: node tools/release/release.mjs fetch "$TRACK" "$FROM" previous
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.plan.outputs.from != ''
+        if: steps.plan.outputs.go == 'true'
         with:
           name: previous
           path: previous
@@ -96,7 +98,6 @@ jobs:
           name: candidate
           path: candidate
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: needs.plan.outputs.from != ''
         with:
           name: previous
           path: previous
@@ -127,6 +128,7 @@ jobs:
       contents: write
     concurrency:
       group: os-track-nightly
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -146,10 +148,11 @@ jobs:
           GO: ${{ needs.plan.outputs.go }}
           PASSED: ${{ needs.trial.result == 'success' && needs.lab.result == 'success' }}
           VERSION: ${{ needs.plan.outputs.version }}
+          AFTER: ${{ needs.plan.outputs.after }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           case $GO:$PASSED in
-            true:true) sh tools/release/with-key.sh publish nightly "$VERSION" candidate ;;
+            true:true) sh tools/release/with-key.sh publish nightly "$VERSION" candidate "$AFTER" ;;
             true:*)
               echo "::error title=Nightly build::Build $VERSION did not pass its trials, so nightly keeps the last one."
               sh tools/release/with-key.sh renew nightly "Build $VERSION did not pass [its trials]($RUN_URL) on $(date -u +%F), so this track keeps the last one that did." ;;
@@ -167,6 +170,7 @@ jobs:
       contents: write
     concurrency:
       group: os-track-dev
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

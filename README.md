@@ -29,13 +29,14 @@ Every build is made and signed once, from merged code. The same files then go fr
 | Track | Gets a build | Workflow |
 | -- | -- | -- |
 | dev | after a merge here or in Canaveral that can reach a machine, once it installs, updates and falls back in a VM | `dev-build.yaml` |
-| nightly | every night, the newest dev build, once the long trials passed on both kinds of machine. Otherwise the last one stays, the run is red and the page of the track says why | `nightly-build.yaml` |
+| nightly | every night, the newest dev build, once it updates from the last nightly one and the long trials passed on both kinds of machine. Otherwise the last one stays, the run is red and the page of the track says why | `nightly-build.yaml` |
 | stable | when the owner starts it for a nightly build and approves that run | `stable-build.yaml` |
 
 The files are in the standing releases `dev-1`, `nightly-1` and `stable-1` on GitHub. The number goes up when the key of the list is replaced. Each release page shows the version, the commits and the Debian packages of its builds. Each build has a `build.json` with the same facts and the checksum of every file.
 
-- **A version means the same files for ever.** It is the date, the number and the attempt of the run, such as `20261228.412.1`. Nothing is published under a version that has other files on any track.
+- **A version means the same files for ever.** It is the date, the number and the attempt of the run, such as `20261228.412.1`. Nothing is published under a version that has other files on any track. After a failed build, start a new run or run all its jobs again.
 - **Each track keeps its ten newest builds.** The oldest one goes when an eleventh arrives, after the new list is there. So the previous good build stays available.
+- **The signed list protects machines, not GitHub.** Whoever may push a branch here can also change the files of a release. Machines then refuse them, because the list no longer fits.
 - **A list counts for 30 days**, and for 400 days on stable. The nightly job renews those of dev and nightly.
 
 ### Before the first build
@@ -43,10 +44,10 @@ The files are in the standing releases `dev-1`, `nightly-1` and `stable-1` on Gi
 The three workflows do nothing until `signing/` holds the public keys, and they refuse to run while the environments are open to more than `main`. Only the owner does this:
 
 1. Make the keys with `tools/signing/make-keys.sh make FOLDER`, outside this checkout. Keep `offline/` off every computer.
-2. Make the environments `os-dev` and `os-stable`. Limit both to the branch `main` by name, and make yourself the required reviewer of `os-stable`. As a reviewer of `os-dev` you also approve the first builds there. Remove that when dev may go on by itself.
+2. Make the environments `os-dev` and `os-stable`. Limit both to the branch `main` by name, and make yourself the only required reviewer of `os-stable`. Turn off there that administrators can bypass the rules. As a reviewer of `os-dev` you also approve the first builds there. Remove that when dev may go on by itself.
 3. Store `boot.key` as `BOOT_KEY` and `list-dev.key` as `LIST_KEY` in `os-dev`, and `list-stable.key` as `LIST_KEY` in `os-stable`.
 4. Put `boot.crt` and the folder `image` in `signing/` with a pull request. **Merging it starts the first dev build.**
-5. For builds after a merge in Canaveral, store a fine-grained token there that has only "Actions: write" on this repository. Without it, a check every hour finds those merges.
+5. For builds after a merge in Canaveral, make the environment `os-build` there, limited to `main`. Store a fine-grained token in it as `OS_BUILD_TOKEN`, with only "Actions: write" on this repository, and set the repository variable `CANAVERAL_OS_BUILDS` to `enabled`. Without them, a check every hour finds those merges.
 
 Then open a pull request from a fork with a job that asks for `os-dev`, and see that GitHub refuses it. `tools/release/workflows.test.mjs` checks the workflows for the same in every pull request.
 

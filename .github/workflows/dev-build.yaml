@@ -235,10 +235,10 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    # One at a time. GitHub drops a waiting one for a later one, and the next
-    # hour then builds what is still missing.
+    # One at a time, and none is dropped for a later one.
     concurrency:
       group: os-track-dev
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

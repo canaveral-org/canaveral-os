@@ -28,15 +28,23 @@ export function unprotected(name, environment, branches) {
   if (!policy?.custom_branch_policies || branches.length !== 1 || branches[0].name !== 'main' || (branches[0].type ?? 'branch') !== 'branch') {
     return `The environment ${name} is not limited to the branch main`;
   }
-  if (name === 'os-stable' && !environment.protection_rules?.some(rule => rule.type === 'required_reviewers' && rule.reviewers?.length)) {
-    return `The environment ${name} opens without an approval`;
+  if (name === 'os-stable') {
+    const reviewers = environment.protection_rules?.filter(rule => rule.type === 'required_reviewers').flatMap(rule => rule.reviewers ?? []) ?? [];
+    if (!reviewers.length || environment.can_admins_bypass !== false) return `The environment ${name} opens without an approval`;
+    // Any one of several can approve, and so can everybody in a team.
+    if (reviewers.length > 1 || reviewers[0].type !== 'User') return `More people than the owner can approve in the environment ${name}`;
   }
   return null;
 }
 
-/// What to do with the newest dev build and the newest nightly one.
-export const nightlyChoice = (dev, nightly) =>
-  dev.length && (!nightly.length || compareVersions(dev[0], nightly[0]) > 0) ? { version: dev[0], from: nightly[0] ?? '' } : { version: '', from: '' };
+/// The newest dev build, and what its trial updates from: the newest nightly
+/// build, or for the first nightly one the dev build before it. Without either
+/// there is no update to try, so nothing goes to nightly.
+export function nightlyChoice(dev, nightly) {
+  const [version, last] = dev;
+  if (nightly.length) return version && compareVersions(version, nightly[0]) > 0 ? { version, from: nightly[0], track: 'nightly', after: nightly[0] } : null;
+  return last ? { version, from: last, track: 'dev', after: 'none' } : null;
+}
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
 const api = path => JSON.parse(run('gh', 'api', path));
@@ -104,8 +112,8 @@ async function main([track, wanted = ''], env) {
     const nightly = versions(release.read('nightly').releases);
     if (track === 'nightly') {
       const choice = nightlyChoice(dev, nightly);
-      if (!choice.version) { say('Nothing to do: nightly already has the newest dev build.'); return print({ go: false, protected: true }); }
-      say(`${choice.version} is tried${choice.from ? `, also as an update of ${choice.from}` : ''}.`);
+      if (!choice) { say(nightly.length ? 'Nothing to do: nightly already has the newest dev build.' : 'Nothing to do: the first nightly build needs two dev builds, to try an update.'); return print({ go: false, protected: true }); }
+      say(`${choice.version} is tried, also as an update of ${choice.from}.`);
       return print({ go: true, protected: true, ...choice, commit: (await describe('dev', choice.version)).os.commit });
     }
     const version = wanted || nightly[0];

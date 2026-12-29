@@ -3,7 +3,7 @@
 //
 //   release.mjs offer VERSION FILES CANDIDATE        name the files of a new build, and list them for dev
 //   release.mjs fetch TRACK VERSION|newest FOLDER    get a release, with everything checked
-//   release.mjs publish TRACK VERSION CANDIDATE      put it on a track
+//   release.mjs publish TRACK VERSION CANDIDATE [AFTER]   put it on a track, when AFTER is still the newest there
 //   release.mjs renew TRACK [WHY]                    sign the list again, and say WHY a build is missing
 //
 // A candidate is a folder with one release and a signed list that names it, as a
@@ -32,8 +32,19 @@ export async function digest(path) {
 }
 export const inDays = (count, now = Date.now()) => new Date(now + count * 864e5).toISOString().slice(0, 10);
 
-/// `keys` is the folder with the public keys, and `key` the file with the secret one.
-export function releases({ store, keys, key, work }) {
+const sleep = time => { if (time) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, time); };
+
+/// `keys` is the folder with the public keys, and `key` the file with the secret
+/// one. `pause` is how long to wait before asking GitHub the same again.
+export function releases({ store, keys, key, work, pause = 5000 }) {
+  function persist(times, action) {
+    for (let time = 1; ; time++) {
+      try { return action(); } catch (error) {
+        if (time === times) throw error;
+        sleep(pause * time);
+      }
+    }
+  }
   const temporary = () => mkdtempSync(join(work, 'release-'));
   const trust = track => join(keys, 'image/usr/lib/canaveral-os/tracks', track);
   const folderOf = track => readFileSync(join(trust(track), 'folder'), 'utf8').trim();
@@ -51,9 +62,13 @@ export function releases({ store, keys, key, work }) {
     }
   }
 
+  // Another job can swap the list at this moment, so a bad answer counts only
+  // when it stays.
+  const read = track => persist(3, () => readOnce(track));
+
   // A publication that stopped halfway leaves the next list beside or instead
   // of the last one. Either is good, as long as its own signature fits.
-  function read(track) {
+  function readOnce(track) {
     if (!tracks.includes(track)) throw new Error(`No such track: ${track}`);
     const folder = folderOf(track);
     const there = store.files(folder);
@@ -64,7 +79,7 @@ export function releases({ store, keys, key, work }) {
     if (!lists.some(name => present.includes(name)) && !lists.every(name => present.includes(`${name}.new`))) return none;
     const at = temporary();
     store.download(folder, present, at);
-    for (const end of [['', ''], ['.new', '.new'], ['.new', ''], ['', '.new']]) {
+    for (const end of [['', ''], ['.new', '.new'], ['.new', '']]) {
       const [list, signature] = lists.map((name, index) => join(at, name + end[index]));
       if (existsSync(list) && existsSync(signature) && signedFor(track, list, signature)) {
         return { ...none, ...parseList(track, readFileSync(list, 'utf8')), list, signature, end };
@@ -82,6 +97,24 @@ export function releases({ store, keys, key, work }) {
     // A wrong key would stop every machine of the track at its next look.
     if (!signedFor(track, list, signature)) throw new Error(`The key is not the one of the ${track} track`);
     return [list, signature];
+  }
+
+  // Puts the next list in the place of the last one. GitHub cannot do that in one
+  // step. While there is no list, a machine asks again later. A list with the
+  // signature of the other one would be an error, so the list goes first and
+  // comes last. Goes on wherever an earlier try stopped.
+  function swap(folder) {
+    const [list, signature] = lists;
+    const there = name => store.files(folder).has(name);
+    persist(5, () => {
+      if (!there(`${list}.new`)) return;
+      if (there(list)) store.remove(folder, list);
+      if (there(`${signature}.new`)) {
+        if (there(signature)) store.remove(folder, signature);
+        store.rename(folder, `${signature}.new`, signature);
+      }
+      store.rename(folder, `${list}.new`, list);
+    });
   }
 
   // The checksums of a candidate, from a list of the track it comes from.
@@ -136,27 +169,22 @@ export function releases({ store, keys, key, work }) {
 
     // First the files, then the list that names them, and only then away with
     // what no list names any more.
-    for (const [file, sha256] of added) {
-      const name = fileName(track, version, file);
-      const asset = there.get(name);
-      if (whole(asset) && asset.sha256 === sha256) continue;
-      if (asset) store.remove(folder, name);
+    const missing = added.map(([file, sha256]) => ({ name: fileName(track, version, file), sha256 }))
+      .filter(({ name, sha256 }) => !whole(there.get(name)) || there.get(name).sha256 !== sha256);
+    // Somebody can have such a file already, so this version stays what it is.
+    const other = missing.find(({ name }) => whole(there.get(name)) && there.get(name).sha256);
+    if (other) throw new Error(`${folder} already has another ${other.name}. Start a new run, which gets a new version`);
+    for (const { name } of missing) {
+      if (there.has(name)) store.remove(folder, name);
       store.upload(folder, [join(stage, name)]);
     }
     // The last list stays until the new one is there. After a publication that
     // stopped halfway it can still have the other name.
-    for (const [index, name] of lists.entries()) {
-      if (!there.has(`${name}.new`)) continue;
-      if (now.end?.[index] !== '.new') store.remove(folder, `${name}.new`);
-      else {
-        if (there.has(name)) store.remove(folder, name);
-        store.rename(folder, `${name}.new`, name);
-      }
-    }
+    if (now.end?.[0] === '.new') swap(folder);
+    else for (const name of lists) if (there.has(`${name}.new`)) store.remove(folder, `${name}.new`);
     for (const path of signed) copyFileSync(path, `${path}.new`);
     store.upload(folder, signed.map(path => `${path}.new`));
-    for (const path of signed) if (store.files(folder).has(basename(path))) store.remove(folder, basename(path));
-    for (const path of signed) store.rename(folder, `${basename(path)}.new`, basename(path));
+    swap(folder);
     for (const name of store.files(folder).keys()) if (!wanted.has(name)) store.remove(folder, name);
     const [first] = next.keys();
     const records = [];
@@ -200,12 +228,17 @@ export function releases({ store, keys, key, work }) {
       copyFileSync(now.signature, join(to, lists[1]));
       return version;
     },
-    async publish(track, version, candidate) {
+    /// `after` is the release that the trial updated from.
+    async publish(track, version, candidate, after) {
       if (!isVersion(version)) throw new Error(`No version: ${version}`);
       const { from, found } = await check(track, version, candidate);
       const all = new Map(tracks.map(one => [one, read(one)]));
       checkSame(version, found, [...all].map(([one, { releases: listed }]) => [one, listed]));
       const now = all.get(track);
+      const [newest] = versions(now.releases);
+      if (after && newest !== version && (newest ?? 'none') !== after) {
+        throw new Error(`${version} was tried as an update of ${after}, but ${track} has ${newest ?? 'none'} now. Start a new run`);
+      }
       await update(track, now, nextReleases(track, now.releases, version, found), { version, candidate, from });
     },
     /// Without a new release. Machines refuse a list that is too old.
@@ -245,7 +278,7 @@ async function main([action, ...args], env) {
         debian: debianDate(), run: env.RUN_URL ?? null,
       });
     } else if (action === 'fetch' && args.length === 3) console.log(await release.fetch(...args));
-    else if (action === 'publish' && args.length === 3) await release.publish(...args);
+    else if (action === 'publish' && (args.length === 3 || args.length === 4)) await release.publish(...args);
     else if (action === 'renew' && (args.length === 1 || args.length === 2)) {
       if (!await release.renew(...args)) console.log(`${args[0]} has no releases yet`);
     } else usage();

@@ -89,7 +89,7 @@ function workshop(t, kind) {
   const root = join(dir, 'server'), work = join(dir, 'work'), calls = [];
   mkdirSync(root); mkdirSync(work);
   const store = kind === 'github' ? githubStore('canaveralorg/canaveral-os', fakeGithub(root, calls)) : directoryStore(root);
-  const as = (key, over = store) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work });
+  const as = (key, over = store) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0 });
   // A build with its own content in each file.
   const candidate = async (version, content = version) => {
     const parts = mkdtempSync(join(work, 'parts-')), to = mkdtempSync(join(work, 'candidate-'));
@@ -260,6 +260,59 @@ both('the first publication can stop at any moment too', async shop => {
   }
 });
 
+test('a second run of one job cannot replace a file that somebody can have', async t => {
+  const { root, store, as, candidate, listed } = workshop(t, 'github');
+  const version = '20261228.1.1', name = fileName('dev', version, 'root-arm64.raw');
+  const first = await candidate(version);
+  store.create('dev-1');
+  store.upload('dev-1', [join(first, name)]);
+  await assert.rejects(as('dev').publish('dev', version, await candidate(version, 'something else')), /already has another/);
+  assert.equal(readFileSync(join(root, 'dev-1', name), 'utf8'), readFileSync(join(first, name), 'utf8'));
+  await as('dev').publish('dev', version, first);
+  assert.deepEqual(listed('dev'), [version]);
+});
+
+both('nightly takes a build only when its trial updated from what is there', async ({ as, candidate, fetched, listed }) => {
+  const [first, second] = ['20261228.1.1', '20261228.2.1'];
+  await as('dev').publish('dev', first, await candidate(first));
+  await as('dev').publish('nightly', first, await fetched('dev'), 'none');
+  // The same job can run again.
+  await as('dev').publish('nightly', first, await fetched('dev'), 'none');
+  await as('dev').publish('dev', second, await candidate(second));
+  for (const after of ['none', '20261227.9.1']) {
+    await assert.rejects(as('dev').publish('nightly', second, await fetched('dev'), after), /has 20261228\.1\.1 now/);
+  }
+  assert.deepEqual(listed('nightly'), [first]);
+  await as('dev').publish('nightly', second, await fetched('dev'), first);
+  assert.deepEqual(listed('nightly'), [second, first]);
+});
+
+both('machines see the last list, no list or the next one, and never a mix', async shop => {
+  const [first, second] = ['20261228.1.1', '20261228.2.1'];
+  await shop.as('dev').publish('dev', first, await shop.candidate(first));
+  const seen = [], watched = { ...shop.store };
+  const look = () => {
+    const at = name => join(shop.root, 'dev-1', name);
+    if (!existsSync(at('SHA256SUMS'))) return 'none';
+    const [, signed] = readFileSync(at('SHA256SUMS.gpg'), 'utf8').trim().split(' ');
+    const list = readFileSync(at('SHA256SUMS'), 'utf8');
+    return signed === sha(list) ? versions(parseList('dev', list).releases)[0] : 'mix';
+  };
+  // Every change also fails once, after GitHub made it.
+  const failed = new Set();
+  for (const name of ['rename', 'remove']) watched[name] = (folder, ...args) => {
+    shop.store[name](folder, ...args);
+    seen.push(look());
+    if (!args[0].startsWith('SHA256SUMS') || failed.has(`${name} ${args}`)) return;
+    failed.add(`${name} ${args}`);
+    throw new Error('no answer');
+  };
+  await shop.as('dev', watched).publish('dev', second, await shop.candidate(second));
+  assert.equal(failed.size, 4);
+  assert.deepEqual([...new Set(seen)], ['none', second]);
+  assert.deepEqual(shop.listed('dev'), [second, first]);
+});
+
 both('a list is renewed without a new build, and says why there is none', async ({ root, as, candidate, listed }) => {
   assert.equal(await as('dev').renew('nightly', 'It failed.'), false);
   assert.equal(existsSync(join(root, 'nightly-1')), false);
@@ -292,10 +345,11 @@ test('only what can reach a machine starts a build', () => {
 });
 
 test('nightly takes the newest dev build, unless it has that one', () => {
-  assert.deepEqual(nightlyChoice(['20261229.3.1', '20261229.2.1'], ['20261228.1.1']), { version: '20261229.3.1', from: '20261228.1.1' });
-  assert.deepEqual(nightlyChoice(['20261229.3.1'], []), { version: '20261229.3.1', from: '' });
-  for (const [dev, nightly] of [[[], []], [['20261229.3.1'], ['20261229.3.1']], [['20261228.1.1'], ['20261229.3.1']]]) {
-    assert.equal(nightlyChoice(dev, nightly).version, '');
+  assert.deepEqual(nightlyChoice(['20261229.3.1', '20261229.2.1'], ['20261228.1.1']), { version: '20261229.3.1', from: '20261228.1.1', track: 'nightly', after: '20261228.1.1' });
+  // The first one updates from an earlier dev build, or waits until there is one.
+  assert.deepEqual(nightlyChoice(['20261229.3.1', '20261229.2.1'], []), { version: '20261229.3.1', from: '20261229.2.1', track: 'dev', after: 'none' });
+  for (const [dev, nightly] of [[[], []], [['20261229.3.1'], []], [['20261229.3.1'], ['20261229.3.1']], [['20261228.1.1'], ['20261229.3.1']]]) {
+    assert.equal(nightlyChoice(dev, nightly), null);
   }
   assert.equal(nextReleases('nightly', new Map(), null).size, 0);
 });
@@ -303,7 +357,8 @@ test('nightly takes the newest dev build, unless it has that one', () => {
 test('keys that are open to another branch than main, or a stable one without approval, stop everything', () => {
   const main = [{ name: 'main', type: 'branch' }];
   const limited = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
-  const reviewed = { ...limited, protection_rules: [{ type: 'required_reviewers', reviewers: [{}] }] };
+  const by = (...types) => [{ type: 'branch_policy' }, { type: 'required_reviewers', reviewers: types.map(type => ({ type })) }];
+  const reviewed = { ...limited, can_admins_bypass: false, protection_rules: by('User') };
   assert.equal(unprotected('os-dev', limited, main), null);
   assert.equal(unprotected('os-stable', reviewed, main), null);
   assert.match(unprotected('os-dev', null, []), /does not exist/);
@@ -312,5 +367,10 @@ test('keys that are open to another branch than main, or a stable one without ap
     assert.match(unprotected('os-dev', environment, branches), /not limited to the branch main/);
   }
   assert.match(unprotected('os-stable', limited, main), /without an approval/);
-  assert.match(unprotected('os-stable', { ...limited, protection_rules: [{ type: 'required_reviewers', reviewers: [] }] }, main), /without an approval/);
+  for (const change of [{ protection_rules: by() }, { can_admins_bypass: true }, { can_admins_bypass: undefined }]) {
+    assert.match(unprotected('os-stable', { ...reviewed, ...change }, main), /without an approval/);
+  }
+  for (const types of [['User', 'User'], ['Team']]) {
+    assert.match(unprotected('os-stable', { ...reviewed, protection_rules: by(...types) }, main), /More people than the owner/);
+  }
 });
