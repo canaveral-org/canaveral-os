@@ -48,7 +48,7 @@ check_disk() {
 }
 check_disk
 check_lease
-out=$(slot; run "bootctl status | grep 'Secure Boot:'; grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); ls /efi/EFI/Linux")
+out=$(slot; run "bootctl status | grep 'Secure Boot:'; grep IMAGE_VERSION /usr/lib/os-release; findmnt -n -o PARTLABEL /var; findmnt -n -o OPTIONS / | tr , '\n' | grep -x ro; echo timers: \$(systemctl show -P UnitFileState systemd-sysupdate.timer systemd-sysupdate-reboot.timer | sort -u); echo after a crash: \$(cat /proc/sys/kernel/panic_on_oops /proc/sys/kernel/panic); ls /efi/EFI/Linux")
 echo "$out"
 expect "release 1 runs" "$out" 'IMAGE_VERSION="1"'
 expect "Secure Boot is on" "$out" 'Secure Boot: enabled (user)'
@@ -57,6 +57,7 @@ expect "its checksums are used" "$out" '^PARTNAME=canaveral-verity_1$'
 expect "root is read-only" "$out" '^ro$'
 expect "/var is the state partition" "$out" '^canaveral-var$'
 expect "automatic updates are off" "$out" "^timers: disabled$"
+expect "it restarts after a crash in the kernel" "$out" "^after a crash: 1 10$"
 run "echo node-state-survives > /var/lib/canaveral-marker" >/dev/null || die "cannot write /var"
 try_update || die "a machine without a track fails to update: $update_out"
 expect "a machine without a track installs nothing" "$update_out" "follows no track"

@@ -5,9 +5,13 @@
 //! as a user that may do nothing. It asks the other one, which runs as root,
 //! for a few fixed things: show the connection, look for Wi-Fi networks, try
 //! new settings, or drop them. There is no request for anything else.
+//!
+//! An operator can also change the connection over the network. Those requests
+//! have a socket of their own, and `change` tries them.
 #![forbid(unsafe_code)]
 
 pub mod answer;
+pub mod change;
 pub mod screen;
 pub mod settings;
 pub mod status;
