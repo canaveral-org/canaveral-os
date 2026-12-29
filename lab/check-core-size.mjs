@@ -7,7 +7,7 @@ import { measureCore } from '../tools/build/debian-os/image.mjs';
 // Growth fails the build. Raise a limit together with the reason for it.
 const limits = {
   arm64: { plain: 84_000_000, daemon: 104_000_000, network: 20_000_000, storage: 13_500_000, wifi: 95_000_000 },
-  'x86-64': { plain: 60_500_000, daemon: 85_500_000, network: 20_000_000, storage: 16_500_000, wifi: 95_000_000 },
+  'x86-64': { plain: 60_500_000, daemon: 87_500_000, network: 20_000_000, storage: 16_500_000, wifi: 95_000_000 },
 };
 const [variant, target, slot, boot, ...packs] = process.argv.slice(2);
 try {

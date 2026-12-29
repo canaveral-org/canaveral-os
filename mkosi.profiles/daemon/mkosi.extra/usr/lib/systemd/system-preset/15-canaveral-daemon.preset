@@ -1,1 +1,2 @@
 enable canaveral-os-control.socket
+enable canaveral-os-direct.socket
