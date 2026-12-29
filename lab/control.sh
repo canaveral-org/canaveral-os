@@ -226,6 +226,15 @@ saved "$machine" operator
 out=$(run "pid=\$(systemctl show -P MainPID canaveral-os-direct.service) && [ \"\$pid\" -gt 1 ] && [ -n \"\$(ls -A /var/lib/canaveral-core)\" ] && ls -A /proc/\$pid/root/var/lib/canaveral-core && stat -c 'mode %a' /proc/\$pid/root/var/lib/canaveral-core && grep Seccomp: /proc/\$pid/status && systemctl show -P RestrictAddressFamilies canaveral-os-direct.service" | tr -d '\r' | tr -s '\t\n' '  ')
 [ "$out" = "mode 0 Seccomp: 2 AF_UNIX " ] || die "it sees the state of canaverald or may open network sockets: $out"
 echo "ok: it cannot see the state of canaverald and opens no network sockets"
+# The CLI is on the machine, so this shows only that it works without the
+# cluster. lab/network-scenario.sh cuts the machine off.
+out=$(cvl "$direct hardware $machine") || die "it does not show its hardware"
+port=$(printf '%s\n' "$out" | tr -d '\r' | grep '^{' | jq -r '.hardware.networks[] | select(.kind == "ether") | .hardwareAddress')
+out=$(cvl "$direct network-settings $machine --port $port --address 10.0.2.77/24 --router 10.0.2.2 --name-server 10.0.2.3 2>&1") || die "it did not keep the new address: $out"
+expect "an operator gives it another address without the cluster" "$out" '"address":"10.0.2.77/24"'
+run "networkctl status --no-pager | grep -F 10.0.2.77" >/dev/null || die "it does not use the new address"
+out=$(cvl "$direct network-settings $machine --automatic 2>&1") || die "it did not go back to the automatic settings: $out"
+echo "ok: it goes back to the address that the network gives"
 accept "canaverald starts again" $direct restart-service "$machine" canaveral-core.service
 system "the cluster is back" "\"bootId\":\"$third\""
 out=$(run "journalctl -b -o cat -u canaveral-os-direct.service")

@@ -1,6 +1,7 @@
 //! The half that runs as root. It answers the requests of the screen, one line
 //! of JSON each, and starts the machine with the settings that were saved.
 use crate::{
+    change,
     settings::{self, Settings},
     status::{self, Adapter, RUN, STATE},
     wifi::{self, Control, CONTROL},
@@ -23,7 +24,7 @@ const PROGRAM: &str = "/usr/lib/canaveral-wifi/wpa_supplicant";
 const LONGEST_REQUEST: u64 = 16 * 1024;
 
 /// Why an attempt did not work, and whether the settings can still be right.
-struct Failed(String, bool);
+pub(crate) struct Failed(pub String, pub bool);
 
 pub fn serve(from: impl Read, mut to: impl Write) -> io::Result<()> {
     let mut from = io::BufReader::new(from);
@@ -84,10 +85,22 @@ fn control(adapter: &str) -> io::Result<Control> {
 
 /// A new screen can start while the change of the one before still runs. That
 /// one has settings that nobody tried yet, so this one waits for its end.
-fn alone() -> io::Result<Flock<File>> {
+pub(crate) fn alone() -> io::Result<Flock<File>> {
+    Flock::lock(lock_file()?, FlockArg::LockExclusive).map_err(|(_, error)| error.into())
+}
+
+/// The same without waiting, or nothing when another change runs.
+pub(crate) fn alone_now() -> io::Result<Option<Flock<File>>> {
+    match Flock::lock(lock_file()?, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => Ok(Some(lock)),
+        Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, error)) => Err(error.into()),
+    }
+}
+
+fn lock_file() -> io::Result<File> {
     folders()?;
-    let file = File::create(Path::new(RUN).join("connection.lock"))?;
-    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, error)| error.into())
+    File::create(Path::new(RUN).join("connection.lock"))
 }
 
 fn forget() -> io::Result<()> {
@@ -95,42 +108,69 @@ fn forget() -> io::Result<()> {
     let before = status::current();
     let done = put(None).and_then(|()| save(None));
     if done.is_err() {
-        put(before.as_ref())?;
+        put_back(before.as_ref())?;
+        return done;
     }
-    done
+    change::replaced()
+}
+
+fn broken(error: io::Error) -> Failed {
+    Failed(format!("This did not work: {error}"), false)
 }
 
 fn connect(settings: &Settings, keep: bool) -> Result<(), Failed> {
     settings.check().map_err(|text| Failed(text, false))?;
-    let broken = |error: io::Error| Failed(format!("This did not work: {error}"), false);
     let _alone = alone().map_err(broken)?;
-    let adapter = find(&settings.adapter).ok_or(Failed("That network adapter is gone.".into(), false))?;
-    if adapter.wifi != settings.wifi.is_some() {
-        return Err(Failed("These settings are for another kind of adapter.".into(), false));
-    }
     let before = status::current();
-    let tried = (|| {
-        let events = match settings.wifi {
-            Some(_) => {
-                let events = control(&adapter.name).map_err(broken)?;
-                events.tell("ATTACH").map_err(broken)?;
-                Some(events)
-            }
-            None => None,
-        };
-        put(Some(settings)).map_err(broken)?;
-        attempt(settings, &adapter, events.as_ref())
-    })();
-    let done = match tried {
+    let done = match try_out(settings, Duration::ZERO) {
         Err(Failed(_, true)) if keep => save(Some(settings)).map_err(broken),
         Err(failed) => Err(failed),
         Ok(()) => save(Some(settings)).map_err(broken),
     };
     if done.is_err() {
         // A mistake must not cost the machine the connection that it had.
-        put(before.as_ref()).map_err(broken)?;
+        put_back(before.as_ref()).map_err(broken)?;
+        return done;
     }
-    done
+    change::replaced().map_err(broken)
+}
+
+/// Uses settings, and finds out whether they work. `settle` is for an address
+/// that is still there from before.
+pub(crate) fn try_out(settings: &Settings, settle: Duration) -> Result<(), Failed> {
+    let adapter = find(&settings.adapter).ok_or(Failed("That network adapter is gone.".into(), false))?;
+    if adapter.wifi != settings.wifi.is_some() {
+        return Err(Failed(
+            if adapter.wifi {
+                "This is a Wi-Fi adapter without a network. Choose one on the screen of the machine first.".into()
+            } else {
+                "These settings are for another kind of adapter.".into()
+            },
+            false,
+        ));
+    }
+    let events = match settings.wifi {
+        Some(_) => {
+            let events = control(&adapter.name).map_err(broken)?;
+            events.tell("ATTACH").map_err(broken)?;
+            Some(events)
+        }
+        None => None,
+    };
+    put(Some(settings)).map_err(broken)?;
+    sleep(settle);
+    attempt(settings, &adapter, events.as_ref())
+}
+
+/// Lets every port ask its network, and finds out whether one gives an address.
+pub(crate) fn try_automatic(settle: Duration) -> Result<(), Failed> {
+    put(None).map_err(broken)?;
+    sleep(settle);
+    let ready = || status::look().adapters.iter().any(|adapter| adapter.link && !adapter.addresses.is_empty());
+    if wait_until(38, ready) {
+        return Ok(());
+    }
+    Err(Failed("No network gives this machine an address.".into(), true))
 }
 
 fn wait_until(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
@@ -220,16 +260,43 @@ fn file_for(adapter: &str) -> PathBuf {
     Path::new(RUN).join("wifi").join(format!("{adapter}.conf"))
 }
 
-/// Uses these settings from now on, until the machine restarts.
+/// Uses new settings from now on, until the machine restarts. Every Wi-Fi
+/// adapter has to follow. One that is late could still have its old network, so
+/// that somebody keeps settings over a connection that ends after that.
 fn put(settings: Option<&Settings>) -> io::Result<()> {
+    all_followed(use_now(settings)?)
+}
+
+/// Uses settings again that worked before. Only their own adapter has to follow,
+/// because nothing else may keep the machine out of reach.
+pub(crate) fn put_back(settings: Option<&Settings>) -> io::Result<()> {
+    own_followed(settings, use_now(settings)?)
+}
+
+pub(crate) fn all_followed(late: Vec<(String, io::Error)>) -> io::Result<()> {
+    late.into_iter().next().map_or(Ok(()), |(_, error)| Err(error))
+}
+
+pub(crate) fn own_followed(settings: Option<&Settings>, mut late: Vec<(String, io::Error)>) -> io::Result<()> {
+    late.retain(|(adapter, _)| settings.is_some_and(|settings| settings.adapter == *adapter));
+    all_followed(late)
+}
+
+/// Returns the Wi-Fi adapters that did not follow. The other ports do.
+fn use_now(settings: Option<&Settings>) -> io::Result<Vec<(String, io::Error)>> {
     write(settings)?;
-    for adapter in status::adapters(Path::new("/")).iter().filter(|adapter| adapter.wifi) {
+    let mut late = Vec::new();
+    for adapter in status::adapters(Path::new("/")).into_iter().filter(|adapter| adapter.wifi) {
         // Without the driver pack nothing listens here.
-        if let Ok(control) = Control::open(Path::new(CONTROL), &adapter.name) {
-            control.tell("RECONFIGURE")?;
+        let Ok(control) = Control::open(Path::new(CONTROL), &adapter.name) else { continue };
+        if let Err(error) = control.tell("RECONFIGURE") {
+            eprintln!("canaveral-connection: {}: {error}", adapter.name);
+            let why = format!("the Wi-Fi adapter {} does not take new settings", adapter.name);
+            late.push((adapter.id, io::Error::other(why)));
         }
     }
-    run(Command::new("networkctl").arg("reload"))
+    run(Command::new("networkctl").arg("reload"))?;
+    Ok(late)
 }
 
 fn write(settings: Option<&Settings>) -> io::Result<()> {
@@ -265,7 +332,7 @@ fn folders() -> io::Result<()> {
 
 /// Keeps the settings for the next start. The install medium does not: people
 /// lend it, and it would tell the next one the Wi-Fi password.
-fn save(settings: Option<&Settings>) -> io::Result<()> {
+pub(crate) fn save(settings: Option<&Settings>) -> io::Result<()> {
     let saved = Path::new(STATE).join("connection.json");
     match settings {
         _ if status::on_medium() => Ok(()),
@@ -277,10 +344,14 @@ fn save(settings: Option<&Settings>) -> io::Result<()> {
     }
 }
 
+pub(crate) fn saved() -> Option<Settings> {
+    settings::load(&Path::new(STATE).join("connection.json"))
+}
+
 /// Before the network starts.
 pub fn restore() -> io::Result<()> {
     folders()?;
-    write(settings::load(&Path::new(STATE).join("connection.json")).as_ref())
+    write(saved().as_ref())
 }
 
 /// Runs the program for one Wi-Fi adapter, in place of this one.

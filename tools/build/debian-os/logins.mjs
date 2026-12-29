@@ -13,14 +13,16 @@ const programs = new RegExp(`^(?:${any('bash', 'rbash', 'zsh', 'fish', 'ksh\\w*'
   'machinectl', 'screen', 'tmux', 'socat', 'nc', 'ncat', 'systemd-sulogin-shell', 'systemd-(?:getty|debug|run|ssh)-generator',
   'systemd-homed', 'systemd-ssh-(?:proxy|issue)')})$`);
 const units = new RegExp(`^(?:${any('getty', 'serial-getty', 'console-getty', 'container-getty', 'autovt', 'debug-shell', 'rescue', 'user', 'sshd?\\w*')})(?:@[^.]*)?\\.(?:service|socket)$`);
-// What may take input from outside: the connection screen, the service that
-// changes the connection for it, the one that takes requests of canaverald, and
-// the one that passes on those of an operator while the cluster is down.
+// What may take input from outside: the connection screen, the services that
+// change the connection for it and for an operator, the one that takes requests
+// of canaverald, and the one that passes on those of an operator while the
+// cluster is down.
 // Each has one program, which starts no other.
 const connection = '/usr/lib/canaveral-os/canaveral-connection( [^;]*)?';
 const own = new Map(Object.entries({
   'canaveral-screen.service': connection,
   'canaveral-connection@.service': connection,
+  'canaveral-network@.service': connection,
   'canaveral-os-control@.service': '/usr/lib/canaveral-core/canaverald --machine-control',
   'canaveral-os-direct.service': '/usr/lib/canaveral-core/canaverald --machine-direct',
 }).map(([unit, program]) => [unit, new RegExp(`^(?:${program})?$`)]));
