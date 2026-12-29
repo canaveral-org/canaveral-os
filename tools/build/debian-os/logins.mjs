@@ -17,7 +17,7 @@ const units = new RegExp(`^(?:${any('getty', 'serial-getty', 'console-getty', 'c
 // changes the connection for it, the one that takes requests of canaverald, and
 // the one that passes on those of an operator while the cluster is down.
 // Each has one program, which starts no other.
-const connection = '/usr/lib/canaveral-os/canaveral-connection( .*)?';
+const connection = '/usr/lib/canaveral-os/canaveral-connection( [^;]*)?';
 const own = new Map(Object.entries({
   'canaveral-screen.service': connection,
   'canaveral-connection@.service': connection,
