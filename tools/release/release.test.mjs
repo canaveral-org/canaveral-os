@@ -121,7 +121,7 @@ test('a page says how to verify a build from before the organisation was renamed
   const now = { version: '20261231.2.1', ...about }, before = { version: '20261230.1.1', ...about, os: { ...about.os, repository: 'canaveralorg/canaveral-os' } };
   const text = records => page('dev', records, '2027-01-30');
   for (const records of [[now], [now, before]]) assert.match(text(records), /gh attestation verify FILE --repo canaveral-org\/canaveral-os`/);
-  assert.match(text([now, before]), /Use `--repo canaveralorg\/canaveral-os` for it/);
+  assert.match(text([now, before]), /retry with `--repo canaveralorg\/canaveral-os`/);
   assert.doesNotMatch(text([now]), /canaveralorg/);
 });
 

@@ -100,5 +100,5 @@ export function page(track, records, expires, failed) {
     ...records.map(({ version, os, canaveral, debian }) => `| ${version} | ${commit(os)} | ${commit(canaveral)} | ${debian} |`), '',
     `This page keeps the newest ${kept} builds. A machine takes only what \`SHA256SUMS\` lists, and only while its signature counts, until ${expires}.`,
     'Each build has a `build.json` with its commits and checksums. `gh attestation verify FILE --repo canaveral-org/canaveral-os` shows where a file was built.',
-    ...records.some(({ os }) => os.repository === renamed) ? [`For a build from before the organisation was renamed, that finds nothing. Use \`--repo ${renamed}\` for it.`] : [], ''].join('\n');
+    ...records.some(({ os }) => os.repository === renamed) ? [`If verification fails for a build from around or before the renaming of the organisation, retry with \`--repo ${renamed}\`.`] : [], ''].join('\n');
 }
