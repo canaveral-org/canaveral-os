@@ -78,6 +78,20 @@ pub struct Progress {
     pub problem: Option<Refusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// How to recognise the machine later. Known from the first write on, so an
+    /// operator who loses the machine after that can still reach it. After a
+    /// power cut the next installation can say something else, and that counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// The public half of its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_key: Option<String>,
+}
+
+impl Progress {
+    fn new(stage: Stage, disk: Option<String>) -> Self {
+        Self { stage, disk, problem: None, warning: None, machine_id: None, machine_key: None }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,7 +127,7 @@ pub struct Setup<H> {
 
 impl<H: Host> Setup<H> {
     pub fn new(host: H, medium: Medium, start: String, release: String) -> Arc<Self> {
-        let waiting = Progress { stage: Stage::Waiting, disk: None, problem: None, warning: None };
+        let waiting = Progress::new(Stage::Waiting, None);
         Arc::new(Self { host, medium, start, release, work: Mutex::new((waiting, None)), changed: Condvar::new() })
     }
 
@@ -193,10 +207,7 @@ impl<H: Host> Setup<H> {
                     Err(refusal("busy", "The machine is already being installed."))
                 };
             }
-            *work = (
-                Progress { stage: Stage::Checking, disk: Some(plan.disk.id.clone()), problem: None, warning: None },
-                Some(plan.clone()),
-            );
+            *work = (Progress::new(Stage::Checking, Some(plan.disk.id.clone())), Some(plan.clone()));
         }
         let setup = self.clone();
         std::thread::spawn(move || {
@@ -231,7 +242,11 @@ impl<H: Host> Setup<H> {
         let mut step = |step| {
             self.report(|progress| {
                 progress.stage = match step {
-                    Step::Writing => Stage::Writing,
+                    Step::Writing { id, key } => {
+                        progress.machine_id = Some(id);
+                        progress.machine_key = Some(key);
+                        Stage::Writing
+                    }
                     Step::Verifying => Stage::Verifying,
                     Step::Finishing => Stage::Finishing,
                 }

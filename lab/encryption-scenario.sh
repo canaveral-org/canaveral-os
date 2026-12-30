@@ -29,10 +29,14 @@ plan TARGET; refused no_recovery_key "a machine with a chip but without encrypti
 
 step "2. install it"
 recovery_key > "$dir/recovery-key"
-plan TARGET
+# Nobody has the private halves of these two.
+first="ed25519 $(printf '%042d' 1)A= first" second="ed25519 $(printf '%042d' 2)A= second"
+plan TARGET ".data.new.operatorKeys = [\"$first\"]"
 off=$(log_size "$node")
-"$client" install "$dir/keys" "$address" "$dir/plan.json" || die "the installation failed"
+carry_out
 booted 1 "$off"
+identified "$first"
+key=$(tail -n 1 "$dir/said" | jq -r .machineKey)
 [ "$(node_log "$node" "$off" | grep -a -c "Kernel command line: ")" = 1 ] || die "the machine started more than once"
 encrypted() {
   out=$(run "cat /run/canaveral-os/encrypted; findmnt -rn -o SOURCE,FSTYPE /var; udevadm info --query=property --property=ID_FS_TYPE --value /dev/canaveral/canaveral-var; df -B1M --output=size /var | tail -n 1")
@@ -115,9 +119,13 @@ keep TARGET "$(cat "$dir/wrong-key")"; refused wrong_recovery_key "a wrong recov
 [ "$before" = "$(digest "$dir/target.raw")" ] || die "a refused order changed the disk"
 echo "ok: the disk is unchanged"
 keep TARGET "$(cat "$dir/wrong-key")" "$(cat "$dir/recovery-key")"
+jq --arg key "$second" '.data.keep.operatorKeys = [$key]' "$dir/plan.json" > "$dir/plan.new"
+mv "$dir/plan.new" "$dir/plan.json"
 off=$(log_size "$node")
-"$client" install "$dir/keys" "$address" "$dir/plan.json" || die "the installation failed"
+carry_out
 booted 1 "$off"
+identified "$second"
+[ "$(tail -n 1 "$dir/said" | jq -r .machineKey)" = "$key" ] || die "it got another key"
 encrypted
 expect "the data is still there" "$(run "cat /var/lib/canaveral-marker")" "$secret"
 [ "$(run "cat /var/lib/canaveral-os/machine-id")" = "$id" ] || die "it became another machine"

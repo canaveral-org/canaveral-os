@@ -224,6 +224,9 @@ else
   "$client" install "$dir/keys" "$address" "$dir/plan.json" || die "the installation failed"
 fi
 node_wait "$node" "Kernel command line: " "$off" "$boot_limit" || die "the machine does not start again"
+# A line that waits when the kernel opens the serial port of arm64 blocks it for good.
+again=$(log_size "$node")
+node_wait "$node" "bash-[0-9.]*# " "$again" "$boot_limit" || die "the machine has no console"
 boot_console 1
 make_air
 if [ -n "$joins" ]; then

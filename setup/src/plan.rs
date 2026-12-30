@@ -44,9 +44,13 @@ pub struct New {
 }
 
 /// Only the system is replaced.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Keep {
+    /// The same lines as for a new machine. They replace the ones that are
+    /// there, and none leaves those as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_keys: Vec<String>,
     /// The operator may not know which of their keys belongs to this disk.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_keys: Vec<String>,
@@ -154,6 +158,34 @@ impl Plan {
     }
 }
 
+/// These end up in files that other programs read line by line.
+fn is_word(text: &str, longest: usize) -> bool {
+    (1..=longest).contains(&text.len())
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// 32 bytes in base64. That is 43 characters and one `=`, and the last
+/// character has two bits too many. canaverald refuses the whole list when they
+/// are not zero, and then nobody reaches the machine.
+fn is_public_key(text: &str) -> bool {
+    text.len() == 44
+        && text.strip_suffix('=').is_some_and(|key| {
+            key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+                && key.ends_with(|last| "AEIMQUYcgkosw048".contains(last))
+        })
+}
+
+pub(crate) fn check_operator_keys(lines: &[String]) -> Result<(), Refusal> {
+    let key = |line: &String| {
+        let parts: Vec<_> = line.split(' ').collect();
+        matches!(parts[..], ["ed25519", key, label] if is_public_key(key) && is_word(label, 64))
+    };
+    if lines.len() > 16 || !lines.iter().all(key) {
+        return Err(refusal("bad_operator_key", "A key for direct access is not valid."));
+    }
+    Ok(())
+}
+
 impl Keep {
     fn check(&self, machine: &Machine, disk: &Disk, erase: bool) -> Result<(), Refusal> {
         let Some(state) = disk.state.as_ref().filter(|_| !erase) else {
@@ -162,6 +194,7 @@ impl Keep {
                 format!("The disk {} does not hold a Canaveral OS machine.", disk.id),
             ));
         };
+        check_operator_keys(&self.operator_keys)?;
         if self.recovery_keys.len() > 8 || !self.recovery_keys.iter().all(|key| is_recovery_key(key)) {
             return Err(refusal("bad_recovery_key", "This is not a recovery key."));
         }
@@ -183,12 +216,7 @@ impl Keep {
 
 impl New {
     fn check(&self, machine: &Machine) -> Result<(), Refusal> {
-        // These end up in files that other programs read line by line.
-        let word = |text: &str, longest: usize| {
-            (1..=longest).contains(&text.len())
-                && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        };
-        if !word(&self.name, 63) || !self.name.as_bytes()[0].is_ascii_alphanumeric() {
+        if !is_word(&self.name, 63) || !self.name.as_bytes()[0].is_ascii_alphanumeric() {
             return Err(refusal(
                 "bad_name",
                 "A name has 1 to 63 letters, digits, dots, dashes or underscores, and starts with a letter or digit.",
@@ -200,14 +228,7 @@ impl New {
                 return Err(refusal("bad_join_code", "This is not a join code."));
             }
         }
-        let key = |line: &String| {
-            let parts: Vec<_> = line.split(' ').collect();
-            matches!(parts[..], ["ed25519", key, label] if key.len() == 44 && word(label, 64)
-                && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte)))
-        };
-        if self.operator_keys.len() > 16 || !self.operator_keys.iter().all(key) {
-            return Err(refusal("bad_operator_key", "A key for direct access is not valid."));
-        }
+        check_operator_keys(&self.operator_keys)?;
         match &self.recovery_key {
             Some(_) if !machine.tpm => {
                 Err(refusal("no_tpm", "This machine has no security chip (TPM 2.0), so its data cannot be encrypted."))
