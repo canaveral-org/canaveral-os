@@ -30,7 +30,7 @@ plan TARGET; refused no_recovery_key "a machine with a chip but without encrypti
 step "2. install it"
 recovery_key > "$dir/recovery-key"
 # Nobody has the private halves of these two.
-first="ed25519 $(printf '%043d' 1)= first" second="ed25519 $(printf '%043d' 2)= second"
+first="ed25519 $(printf '%042d' 1)A= first" second="ed25519 $(printf '%042d' 2)A= second"
 plan TARGET ".data.new.operatorKeys = [\"$first\"]"
 off=$(log_size "$node")
 carry_out

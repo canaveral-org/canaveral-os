@@ -11,15 +11,20 @@ use crate::{
     efi,
     identity::{is_private, Identity, ID, KEY as MACHINE_KEY},
     names,
-    plan::{refusal, Data, Keep, New, Plan, Refusal},
+    plan::{check_operator_keys, refusal, Data, Keep, New, Plan, Refusal},
 };
 use serde::Deserialize;
 use std::{
+    ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    mem::MaybeUninit,
     os::{
         fd::AsRawFd,
-        unix::fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        },
     },
     path::{Path, PathBuf},
     process::Command,
@@ -271,19 +276,46 @@ impl Kept {
 /// list stays, so nobody else may have been able to add a key to it.
 pub(crate) fn kept_identity(state: &Path, keep: &Keep) -> io::Result<Identity> {
     let own = own_folder(state)?;
-    if keep.operator_keys.is_empty() && !is_private(&own.join(OPERATOR_KEYS))? {
+    let list = own.join(OPERATOR_KEYS);
+    if keep.operator_keys.is_empty() && list.exists() && !is_list(&list)? {
         return Err(io::Error::other(
-            "others could change its list of operators, so it needs a new key for direct access",
+            "its list of operators is damaged or others could change it, so it needs a new key for direct access",
         ));
     }
     Identity::of(&own)
+}
+
+/// Whether canaverald can use this list, and nobody else could change it.
+fn is_list(file: &Path) -> io::Result<bool> {
+    let keys: Vec<_> = String::from_utf8_lossy(&fs::read(file)?).lines().map(str::to_owned).collect();
+    Ok(is_private(file)? && !keys.is_empty() && check_operator_keys(&keys).is_ok())
+}
+
+/// Whether not even root can change or remove this until somebody unlocks it.
+fn is_locked(path: &Path) -> io::Result<bool> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let mut about = MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the name ends with a zero, and the kernel only fills `about`.
+    let about = unsafe {
+        if libc::statx(libc::AT_FDCWD, name.as_ptr(), libc::AT_SYMLINK_NOFOLLOW, 0, about.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        about.assume_init()
+    };
+    Ok(about.stx_attributes & (libc::STATX_ATTR_IMMUTABLE | libc::STATX_ATTR_APPEND) as u64 != 0)
 }
 
 /// The folder of Canaveral OS in the data of a machine. A disk from elsewhere
 /// can hold anything there, such as a link to the files of the medium.
 pub(crate) fn own_folder(state: &Path) -> io::Result<PathBuf> {
     let is = |path: &Path, right: fn(&fs::Metadata) -> bool, kind| match fs::symlink_metadata(path) {
-        Ok(about) if right(&about) => Ok(()),
+        Ok(about) if right(&about) => match is_locked(path)? {
+            true => Err(io::Error::other(format!(
+                "its {} is locked",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ))),
+            false => Ok(()),
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
         Ok(_) => Err(io::Error::other(format!(
@@ -293,7 +325,7 @@ pub(crate) fn own_folder(state: &Path) -> io::Result<PathBuf> {
     };
     let own = state.join("lib/canaveral-os");
     let packs = own.join(DRIVER_PACKS);
-    for folder in [&state.join("lib"), &own, &packs] {
+    for folder in [state, &state.join("lib"), &own, &packs] {
         is(folder, fs::Metadata::is_dir, "folder")?;
     }
     for file in SETTINGS.map(|name| own.join(name)) {
@@ -343,6 +375,11 @@ pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) ->
         match fs::read_to_string(new.join(name)) {
             Ok(content) => replace(&own.join(name), &content)?,
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            // The check only read the disk. After a power cut that can show an
+            // older list than now, when Linux has repaired the file system.
+            Err(_) if name == OPERATOR_KEYS && own.join(name).exists() && !is_list(&own.join(name))? => {
+                fs::remove_file(own.join(name))?
+            }
             Err(_) if own.join(name).exists() => owned(&own.join(name), 0o600)?,
             Err(_) => {}
         }

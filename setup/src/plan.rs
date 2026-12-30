@@ -175,7 +175,7 @@ fn is_public_key(text: &str) -> bool {
         })
 }
 
-fn check_operator_keys(lines: &[String]) -> Result<(), Refusal> {
+pub(crate) fn check_operator_keys(lines: &[String]) -> Result<(), Refusal> {
     let key = |line: &String| {
         let parts: Vec<_> = line.split(' ').collect();
         matches!(parts[..], ["ed25519", key, label] if is_public_key(key) && is_word(label, 64))

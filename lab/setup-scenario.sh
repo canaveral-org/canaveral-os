@@ -93,7 +93,7 @@ rm "$dir/copy.raw"
 other=$(digest "$dir/other.raw")
 # On the first disk everybody can change the settings, as when another system wrote it.
 mount -t ext4 -o "loop,offset=$start" "$dir/target.raw" "$dir/copy"
-echo "ed25519 $(printf '%043d' 1)= somebody" > "$dir/copy/lib/canaveral-os/operator-keys"
+echo "ed25519 $(printf '%042d' 1)A= somebody" > "$dir/copy/lib/canaveral-os/operator-keys"
 chown -R 1000:1000 "$dir/copy/lib/canaveral-os"
 chmod -R 777 "$dir/copy/lib/canaveral-os"
 umount "$dir/copy"
@@ -103,14 +103,22 @@ machine_start -action reboot=shutdown
 wait_for_medium "$off"
 keep OTHER; refused unusable_data "data that leads out of its disk"
 keep TARGET
+target=$(digest "$dir/target.raw")
+refused unusable_data "a list of operators that everybody could change"
+[ "$target" = "$(digest "$dir/target.raw")" ] || die "the refusal changed the disk"
+operator="ed25519 $(printf '%042d' 2)A= me"
+jq --arg key "$operator" '.data.keep.operatorKeys = [$key]' "$dir/plan.json" > "$dir/plan.new"
+mv "$dir/plan.new" "$dir/plan.json"
 off=$(log_size "$node")
 "$client" install "$dir/keys" "$address" "$dir/plan.json" || die "the installation failed"
 for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
 [ ! -f "$dir/qemu.pid" ] || die "the machine does not restart after the installation"
 mount -t ext4 -o "ro,loop,offset=$start" "$dir/target.raw" "$dir/copy"
 out=$(cd "$dir/copy/lib/canaveral-os" && stat -c '%a %u' . driver-packs machine-id machine-key operator-keys | sort -u | tr '\n' ' ')
+list=$(cat "$dir/copy/lib/canaveral-os/operator-keys")
 umount "$dir/copy"
 expect "only root can change the settings on the disk" "$out" '^600 0 755 0 $'
+[ "$list" = "$operator" ] || die "somebody else can still reach the machine directly"
 machine_start
 booted 1 "$off"
 out=$(run "cat /var/lib/canaveral-marker; ls -1 /var/lib/canaveral-os/driver-packs")

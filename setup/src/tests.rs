@@ -169,15 +169,17 @@ fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
 
     // An installation that was cut off left this one behind.
     fs::write(folder.with_file_name("connection.new"), "half").unwrap();
-    fs::write(folder.with_file_name("operator-keys"), "old").unwrap();
+    let (list, old) = (folder.with_file_name("operator-keys"), format!("ed25519 {}= old\n", "A".repeat(43)));
+    fs::write(&list, &old).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
     give(&new, &state, &packs, "7").unwrap();
     assert_eq!(crate::names(&folder), ["canaveral-wifi_7.raw"]);
     assert_eq!(crate::names(folder.parent().unwrap()), ["connection.json", "driver-packs", "operator-keys"]);
     assert_eq!(fs::read_to_string(folder.with_file_name("connection.json")).unwrap(), "{}");
-    assert_eq!(fs::read_to_string(folder.with_file_name("operator-keys")).unwrap(), "old");
+    assert_eq!(fs::read_to_string(&list).unwrap(), old);
     fs::write(new.join("operator-keys"), "new").unwrap();
     give(&new, &state, &packs, "7").unwrap();
-    assert_eq!(fs::read_to_string(folder.with_file_name("operator-keys")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(&list).unwrap(), "new");
 
     for name in ["machine-key", "operator-keys"] {
         let file = folder.with_file_name(name);
@@ -221,7 +223,7 @@ fn only_the_machine_can_read_its_key_and_change_its_settings() {
     for (name, content) in Identity::of(&new).unwrap().files() {
         fs::write(new.join(name), content).unwrap();
     }
-    // The order brings no keys for the operator, so these stay.
+    // The order brings no keys for the operator, and nobody knows who made these.
     for name in ["machine-key", "operator-keys"] {
         fs::write(own.join(name), "old").unwrap();
     }
@@ -237,11 +239,20 @@ fn only_the_machine_can_read_its_key_and_change_its_settings() {
     for name in ["", "lib", "lib/canaveral-os", "lib/canaveral-os/driver-packs"] {
         assert_eq!(mode(&state.join(name)), 0o755, "{name}");
     }
-    for name in ["machine-id", "machine-key", "operator-keys"] {
+    for name in ["machine-id", "machine-key"] {
         assert_eq!(mode(&own.join(name)), 0o600, "{name}");
     }
     assert_eq!(fs::read(own.join("machine-key")).unwrap(), fs::read(new.join("machine-key")).unwrap());
-    assert_eq!(fs::read_to_string(own.join("operator-keys")).unwrap(), "old");
+    assert!(!own.join("operator-keys").exists());
+
+    // A good list stays, and only a good one.
+    let line = format!("ed25519 {}= me\n", "A".repeat(43));
+    for (list, stays) in [(line.clone(), true), (line + "ed25519 short me\n", false), (String::new(), false)] {
+        fs::write(own.join("operator-keys"), &list).unwrap();
+        everybody(&own.join("operator-keys"), 0o600);
+        give(&new, &state, &[], "7").unwrap();
+        assert_eq!(fs::read_to_string(own.join("operator-keys")).ok(), stays.then_some(list));
+    }
 }
 
 #[test]
@@ -284,7 +295,9 @@ fn keys_that_others_could_read_or_change_do_not_stay() {
     fs::create_dir_all(&own).unwrap();
     let mode = |name: &str, mode| fs::set_permissions(own.join(name), fs::Permissions::from_mode(mode)).unwrap();
     let first = Identity::of(&own).unwrap();
-    for (name, content) in first.files().into_iter().chain([("operator-keys", "old".into())]) {
+    for (name, content) in
+        first.files().into_iter().chain([("operator-keys", format!("ed25519 {}= me\n", "A".repeat(43)))])
+    {
         fs::write(own.join(name), content).unwrap();
         mode(name, 0o600);
     }
@@ -314,6 +327,13 @@ fn keys_that_others_could_read_or_change_do_not_stay() {
     mode("operator-keys", 0o620);
     assert!(kept(&[]).unwrap_err().to_string().contains("others could change"));
     assert_eq!(kept(&["new"]).unwrap(), same);
+    mode("operator-keys", 0o600);
+    assert_eq!(kept(&[]).unwrap(), same);
+    for damaged in ["", "ed25519 short me\n"] {
+        fs::write(own.join("operator-keys"), damaged).unwrap();
+        assert!(kept(&[]).unwrap_err().to_string().contains("damaged"));
+        assert_eq!(kept(&["new"]).unwrap(), same);
+    }
     fs::remove_file(own.join("operator-keys")).unwrap();
     assert_eq!(kept(&[]).unwrap(), same);
 }
