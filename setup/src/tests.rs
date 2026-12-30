@@ -2,7 +2,7 @@
 use crate::{
     disks::{Disk, System},
     identity::Identity,
-    install::{give, own_folder, Step, Trouble},
+    install::{give, kept_identity, own_folder, Step, Trouble},
     keys::{hex, random, Medium},
     link::{client, connect, public_of, ClientLink},
     machine::Machine,
@@ -250,6 +250,7 @@ fn a_machine_keeps_its_name_and_key_and_gets_what_is_missing() {
     let write = |identity: &Identity| {
         for (name, content) in identity.files() {
             fs::write(folder.path().join(name), content).unwrap();
+            fs::set_permissions(folder.path().join(name), fs::Permissions::from_mode(0o600)).unwrap();
         }
     };
     let first = Identity::of(folder.path()).unwrap();
@@ -274,6 +275,47 @@ fn a_machine_keeps_its_name_and_key_and_gets_what_is_missing() {
     let next = Identity::of(folder.path()).unwrap();
     assert_ne!(next.id, first.id);
     assert_eq!(next.public(), first.public());
+}
+
+#[test]
+fn keys_that_others_could_read_or_change_do_not_stay() {
+    let state = tempfile::tempdir().unwrap();
+    let own = state.path().join("lib/canaveral-os");
+    fs::create_dir_all(&own).unwrap();
+    let mode = |name: &str, mode| fs::set_permissions(own.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    let first = Identity::of(&own).unwrap();
+    for (name, content) in first.files().into_iter().chain([("operator-keys", "old".into())]) {
+        fs::write(own.join(name), content).unwrap();
+        mode(name, 0o600);
+    }
+    let keep = |keys: &[&str]| Keep { operator_keys: keys.iter().map(|&key| key.into()).collect(), ..Keep::default() };
+    let kept = |keys: &[&str]| {
+        kept_identity(state.path(), &keep(keys)).map(|identity| (identity.id.clone(), identity.public()))
+    };
+    let same = (first.id.clone(), first.public());
+    assert_eq!(kept(&[]).unwrap(), same);
+
+    // The machine gets a new key, and is still the same machine.
+    let new_key = |why: &str| {
+        let next = kept(&[]).unwrap();
+        assert!(next.0 == same.0 && next.1 != same.1, "{why}");
+    };
+    for open in [0o640, 0o604, 0o620, 0o602] {
+        mode("machine-key", open);
+        new_key(&format!("{open:o}"));
+    }
+    mode("machine-key", 0o600);
+    fs::hard_link(own.join("machine-key"), state.path().join("another-name")).unwrap();
+    new_key("another name");
+    fs::remove_file(state.path().join("another-name")).unwrap();
+    assert_eq!(kept(&[]).unwrap(), same);
+
+    // Nobody knows who put a key in this list. New ones replace all of it.
+    mode("operator-keys", 0o620);
+    assert!(kept(&[]).unwrap_err().to_string().contains("others could change"));
+    assert_eq!(kept(&["new"]).unwrap(), same);
+    fs::remove_file(own.join("operator-keys")).unwrap();
+    assert_eq!(kept(&[]).unwrap(), same);
 }
 
 #[test]
@@ -560,7 +602,12 @@ fn only_a_disk_that_holds_a_machine_and_nothing_else_can_keep_its_data() {
         let keep = Keep { recovery_keys: vec![RECOVERY_KEY.into()], operator_keys: vec![line.into()] };
         lab.install(Plan { data: Data::Keep(keep), ..lab.plan() })
     };
-    assert_eq!(keep_with("ed25519 short me").problem.unwrap().code, "bad_operator_key");
+    // canaverald reads none of these, and then lets nobody in.
+    let a = |count| "A".repeat(count);
+    for key in ["short".into(), a(44), a(42) + "==", a(42) + "B=", "=".to_owned() + &a(43), a(20) + "=" + &a(22) + "="]
+    {
+        assert_eq!(keep_with(&format!("ed25519 {key} me")).problem.unwrap().code, "bad_operator_key", "{key}");
+    }
     assert_eq!(lab.installed(), [""; 0]);
     let line = format!("ed25519 {}= me", "A".repeat(43));
     assert_eq!(keep_with(&line).stage, Stage::Restarting);

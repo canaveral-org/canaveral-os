@@ -164,11 +164,21 @@ fn is_word(text: &str, longest: usize) -> bool {
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
+/// 32 bytes in base64. That is 43 characters and one `=`, and the last
+/// character has two bits too many. canaverald refuses the whole list when they
+/// are not zero, and then nobody reaches the machine.
+fn is_public_key(text: &str) -> bool {
+    text.len() == 44
+        && text.strip_suffix('=').is_some_and(|key| {
+            key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+                && key.ends_with(|last| "AEIMQUYcgkosw048".contains(last))
+        })
+}
+
 fn check_operator_keys(lines: &[String]) -> Result<(), Refusal> {
     let key = |line: &String| {
         let parts: Vec<_> = line.split(' ').collect();
-        matches!(parts[..], ["ed25519", key, label] if key.len() == 44 && is_word(label, 64)
-            && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte)))
+        matches!(parts[..], ["ed25519", key, label] if is_public_key(key) && is_word(label, 64))
     };
     if lines.len() > 16 || !lines.iter().all(key) {
         return Err(refusal("bad_operator_key", "A key for direct access is not valid."));

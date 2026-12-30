@@ -9,7 +9,7 @@
 use crate::{
     disks::{Disk, System},
     efi,
-    identity::{Identity, ID, KEY as MACHINE_KEY},
+    identity::{is_private, Identity, ID, KEY as MACHINE_KEY},
     names,
     plan::{refusal, Data, Keep, New, Plan, Refusal},
 };
@@ -220,7 +220,7 @@ impl Kept {
         let options = if kept.encrypted { "ro,noload" } else { "ro,noload,loop" };
         let tried = kept.opened(true, |device| {
             with_mounted(device, "ext4", &format!("{FOREIGN},{options}"), |state| {
-                own_folder(state).and_then(|folder| Identity::of(&folder)).map_err(|error| error.to_string())
+                kept_identity(state, keep).map_err(|error| error.to_string())
             })
         });
         tried.map(|identity| (kept, identity)).map_err(|error| {
@@ -265,6 +265,18 @@ impl Kept {
         }
         Ok(())
     }
+}
+
+/// Who the machine with this data is. Without new keys for the operator the old
+/// list stays, so nobody else may have been able to add a key to it.
+pub(crate) fn kept_identity(state: &Path, keep: &Keep) -> io::Result<Identity> {
+    let own = own_folder(state)?;
+    if keep.operator_keys.is_empty() && !is_private(&own.join(OPERATOR_KEYS))? {
+        return Err(io::Error::other(
+            "others could change its list of operators, so it needs a new key for direct access",
+        ));
+    }
+    Identity::of(&own)
 }
 
 /// The folder of Canaveral OS in the data of a machine. A disk from elsewhere

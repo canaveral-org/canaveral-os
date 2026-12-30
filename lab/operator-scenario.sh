@@ -195,13 +195,20 @@ direct() { env -i "PATH=$PATH" "HOME=$dir/home" "$CANAVERAL_OS_CLI" --output jso
 id=$(jq -r .id "$file")
 out=$(direct system "$id") || die "the machine does not answer: $out"
 expect "the machine answers its operator" "$out" "\"health\":{[^}]*\"state\":\"healthy\""
-# The key of before the second installation opens nothing any more.
-mv "$file" "$dir/good.json"
-mv "$(dirname "$file")/$id.previous" "$file" || die "the key of before is gone"
-if out=$(direct system "$id"); then die "the key of before still works: $out"; fi
-echo "ok: the key of before the second installation is refused: $out"
-mv "$dir/good.json" "$file"
-out=$(direct system "$id") || die "the right key does not work any more: $out"
-echo "ok: the right key still works"
+# The key of before the second installation opens nothing any more. The answer
+# is the same as when the machine is off, so ask with the right key in between.
+# Nothing else may differ between the two files, such as the key of the machine.
+previous=$(dirname "$file")/$id.previous
+[ "$(jq -cS 'del(.operator)' "$previous")" = "$(jq -cS 'del(.operator)' "$file")" ] || die "more than the key of the operator changed"
+[ "$(jq -r .operator "$previous")" = "$before_key" ] || die "the key of before is gone"
+cp -p "$file" "$dir/good.json"
+for _ in 1 2 3; do
+  cp -p "$previous" "$file"
+  if out=$(direct system "$id"); then die "the key of before still works: $out"; fi
+  expect "the key of before the second installation is refused" "$out" 'no longer knows the key'
+  cp -p "$dir/good.json" "$file"
+  out=$(direct system "$id") || die "the right key does not work any more: $out"
+done
+echo "ok: the right key works each time in between"
 
 step "PASS"
