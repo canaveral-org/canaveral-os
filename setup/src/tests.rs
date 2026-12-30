@@ -172,20 +172,20 @@ fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
     let (list, old) = (folder.with_file_name("operator-keys"), format!("ed25519 {}= old\n", "A".repeat(43)));
     fs::write(&list, &old).unwrap();
     fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
-    give(&new, &state, &packs, "7").unwrap();
+    give(&new, &state, &packs, "7", None).unwrap();
     assert_eq!(crate::names(&folder), ["canaveral-wifi_7.raw"]);
     assert_eq!(crate::names(folder.parent().unwrap()), ["connection.json", "driver-packs", "operator-keys"]);
     assert_eq!(fs::read_to_string(folder.with_file_name("connection.json")).unwrap(), "{}");
     assert_eq!(fs::read_to_string(&list).unwrap(), old);
     fs::write(new.join("operator-keys"), "new").unwrap();
-    give(&new, &state, &packs, "7").unwrap();
+    give(&new, &state, &packs, "7", None).unwrap();
     assert_eq!(fs::read_to_string(&list).unwrap(), "new");
 
     for name in ["machine-key", "operator-keys"] {
         let file = folder.with_file_name(name);
         let _ = fs::remove_file(&file);
         symlink(medium.join("canaveral_7.efi"), &file).unwrap();
-        assert!(give(&new, &state, &packs, "7")
+        assert!(give(&new, &state, &packs, "7", None)
             .unwrap_err()
             .to_string()
             .contains(&format!("{name} is not a small file")));
@@ -206,7 +206,7 @@ fn data_from_elsewhere_cannot_lead_out_of_its_disk() {
         let part = state.join(part);
         fs::remove_dir_all(&part).unwrap();
         symlink(&medium, &part).unwrap();
-        assert!(give(&new, &state, &packs, "7").unwrap_err().to_string().contains("is not a folder"));
+        assert!(give(&new, &state, &packs, "7", None).unwrap_err().to_string().contains("is not a folder"));
         assert_eq!(crate::names(&medium), ["canaveral_7.efi"]);
         fs::remove_file(&part).unwrap();
         fs::create_dir(&part).unwrap();
@@ -234,7 +234,7 @@ fn only_the_machine_can_read_its_key_and_change_its_settings() {
     for name in ["machine-key", "operator-keys"] {
         everybody(&own.join(name), 0o666);
     }
-    give(&new, &state, &[], "7").unwrap();
+    give(&new, &state, &[], "7", None).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     for name in ["", "lib", "lib/canaveral-os", "lib/canaveral-os/driver-packs"] {
         assert_eq!(mode(&state.join(name)), 0o755, "{name}");
@@ -250,8 +250,21 @@ fn only_the_machine_can_read_its_key_and_change_its_settings() {
     for (list, stays) in [(line.clone(), true), (line + "ed25519 short me\n", false), (String::new(), false)] {
         fs::write(own.join("operator-keys"), &list).unwrap();
         everybody(&own.join("operator-keys"), 0o600);
-        give(&new, &state, &[], "7").unwrap();
+        give(&new, &state, &[], "7", None).unwrap();
         assert_eq!(fs::read_to_string(own.join("operator-keys")).ok(), stays.then_some(list));
+    }
+    // The repair of the disk after a power cut brought a bad one. The operators
+    // of the list that passed the check can still reach the machine.
+    let checked = format!("ed25519 {}= checked\n", "A".repeat(43));
+    let other = format!("ed25519 {}= other\n", "A".repeat(43));
+    for (list, mode_of_list, stays) in
+        [(&other, 0o600, &other), (&other, 0o620, &checked), (&String::new(), 0o600, &checked)]
+    {
+        fs::write(own.join("operator-keys"), list).unwrap();
+        everybody(&own.join("operator-keys"), mode_of_list);
+        give(&new, &state, &[], "7", Some(&checked)).unwrap();
+        assert_eq!(&fs::read_to_string(own.join("operator-keys")).unwrap(), stays);
+        assert_eq!(mode(&own.join("operator-keys")), 0o600);
     }
 }
 
@@ -303,10 +316,13 @@ fn keys_that_others_could_read_or_change_do_not_stay() {
     }
     let keep = |keys: &[&str]| Keep { operator_keys: keys.iter().map(|&key| key.into()).collect(), ..Keep::default() };
     let kept = |keys: &[&str]| {
-        kept_identity(state.path(), &keep(keys)).map(|identity| (identity.id.clone(), identity.public()))
+        kept_identity(state.path(), &keep(keys)).map(|(identity, _)| (identity.id.clone(), identity.public()))
     };
     let same = (first.id.clone(), first.public());
     assert_eq!(kept(&[]).unwrap(), same);
+    let list = |keys: &[&str]| kept_identity(state.path(), &keep(keys)).unwrap().1;
+    assert_eq!(list(&[]), Some(format!("ed25519 {}= me\n", "A".repeat(43))));
+    assert_eq!(list(&["new"]), None);
 
     // The machine gets a new key, and is still the same machine.
     let new_key = |why: &str| {

@@ -194,6 +194,8 @@ fn chip() -> [String; 2] {
 struct Kept {
     partition: PathBuf,
     encrypted: bool,
+    /// The list of operators that passed the check, when it stays.
+    operators: Option<String>,
 }
 
 impl Kept {
@@ -203,7 +205,8 @@ impl Kept {
     /// reads, so that a refusal leaves the disk as it was.
     fn find(disk: &Disk, keep: &Keep) -> Result<(Self, Identity), Trouble> {
         let state = disk.state.as_ref().ok_or("the disk holds no data to keep")?;
-        let kept = Self { partition: Path::new("/dev").join(&state.partition), encrypted: state.encrypted };
+        let mut kept =
+            Self { partition: Path::new("/dev").join(&state.partition), encrypted: state.encrypted, operators: None };
         if kept.encrypted {
             let mut opens = false;
             for key in &keep.recovery_keys {
@@ -228,12 +231,14 @@ impl Kept {
                 kept_identity(state, keep).map_err(|error| error.to_string())
             })
         });
-        tried.map(|identity| (kept, identity)).map_err(|error| {
+        let (identity, operators) = tried.map_err(|error| {
             Trouble::Refused(refusal(
                 "unusable_data",
                 format!("The data on this disk cannot be used: {error}. Nothing was changed."),
             ))
-        })
+        })?;
+        kept.operators = operators;
+        Ok((kept, identity))
     }
 
     /// Does something with the device that holds the file system.
@@ -255,7 +260,7 @@ impl Kept {
         let new = Path::new(WORK).join(STATE);
         self.opened(false, |device| {
             with_mounted(device, "ext4", FOREIGN, |state| {
-                give(&new, state, packs, release)
+                give(&new, state, packs, release, self.operators.as_deref())
                     .map_err(|error| format!("could not give the machine its driver packs and settings: {error}"))
             })
         })?;
@@ -272,23 +277,29 @@ impl Kept {
     }
 }
 
-/// Who the machine with this data is. Without new keys for the operator the old
-/// list stays, so nobody else may have been able to add a key to it.
-pub(crate) fn kept_identity(state: &Path, keep: &Keep) -> io::Result<Identity> {
+/// Who the machine with this data is, and its list of operators when that
+/// stays. It does without new keys for the operator, so nobody else may have
+/// been able to add a key to it.
+pub(crate) fn kept_identity(state: &Path, keep: &Keep) -> io::Result<(Identity, Option<String>)> {
     let own = own_folder(state)?;
     let list = own.join(OPERATOR_KEYS);
-    if keep.operator_keys.is_empty() && list.exists() && !is_list(&list)? {
-        return Err(io::Error::other(
-            "its list of operators is damaged or others could change it, so it needs a new key for direct access",
-        ));
+    let mut operators = None;
+    if keep.operator_keys.is_empty() && list.exists() {
+        operators = usable_list(&list)?;
+        if operators.is_none() {
+            return Err(io::Error::other(
+                "its list of operators is damaged or others could change it, so it needs a new key for direct access",
+            ));
+        }
     }
-    Identity::of(&own)
+    Ok((Identity::of(&own)?, operators))
 }
 
-/// Whether canaverald can use this list, and nobody else could change it.
-fn is_list(file: &Path) -> io::Result<bool> {
-    let keys: Vec<_> = String::from_utf8_lossy(&fs::read(file)?).lines().map(str::to_owned).collect();
-    Ok(is_private(file)? && !keys.is_empty() && check_operator_keys(&keys).is_ok())
+/// This list, when canaverald can use it and nobody else could change it.
+fn usable_list(file: &Path) -> io::Result<Option<String>> {
+    let list = String::from_utf8_lossy(&fs::read(file)?).into_owned();
+    let keys: Vec<_> = list.lines().map(str::to_owned).collect();
+    Ok((is_private(file)? && !keys.is_empty() && check_operator_keys(&keys).is_ok()).then_some(list))
 }
 
 /// Whether not even root can change or remove this until somebody unlocks it.
@@ -349,8 +360,14 @@ fn inside(folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Replaces the driver packs in `state` by those in `new`, and each setting
-/// that `new` has.
-pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) -> io::Result<()> {
+/// that `new` has. `operators` is the list that passed the check.
+pub(crate) fn give(
+    new: &Path,
+    state: &Path,
+    packs: &[String],
+    release: &str,
+    operators: Option<&str>,
+) -> io::Result<()> {
     let own = own_folder(state)?;
     let folder = own.join(DRIVER_PACKS);
     fs::create_dir_all(&folder)?;
@@ -376,9 +393,13 @@ pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) ->
             Ok(content) => replace(&own.join(name), &content)?,
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             // The check only read the disk. After a power cut that can show an
-            // older list than now, when Linux has repaired the file system.
-            Err(_) if name == OPERATOR_KEYS && own.join(name).exists() && !is_list(&own.join(name))? => {
-                fs::remove_file(own.join(name))?
+            // older list than now, when Linux has repaired the file system. If
+            // this one is no good, the operators of the older one keep access.
+            Err(_) if name == OPERATOR_KEYS && own.join(name).exists() && usable_list(&own.join(name))?.is_none() => {
+                match operators {
+                    Some(list) => replace(&own.join(name), list)?,
+                    None => fs::remove_file(own.join(name))?,
+                }
             }
             Err(_) if own.join(name).exists() => owned(&own.join(name), 0o600)?,
             Err(_) => {}
