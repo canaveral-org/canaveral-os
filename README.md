@@ -22,6 +22,14 @@ A machine looks for updates itself, once it follows a track. Its choices are in 
 
 `lab/memory.sh VERSION [PACK]...` makes the forms of a release that run from memory. One boot file then brings the whole system: over the network, from a USB stick or from a disk. Over the network and from the stick, the machine uses no disk and forgets everything when it restarts. From a disk it keeps its data there. It does not start when nothing says which of the two it is. An update brings its own driver packs, so a release without one that the machine uses falls back.
 
+## Optional runtimes
+
+A runtime is an extra part of the system that a machine only gets when somebody chooses it. This is for machines with the system on a disk. Put the ids in `/var/lib/canaveral-os/runtimes.conf`, one on each line, and run `systemctl start canaveral-os-runtimes.service`. It fetches them and restarts the machine, unless `update.conf` says `restart=no`. Without ids it only shows what the release offers. `/run/canaveral-os/runtimes.json` says what is available, chosen, active or failed, and why.
+
+A release has two files for each runtime and kind of machine: `runtime-ID-ARCH.raw` and its description `runtime-ID-ARCH.json`. The image is a system extension in EROFS for exactly that release. It has files only in `/usr/lib/canaveral-runtimes/ID`, and units with the name `canaveral-runtime-ID`. At each start the machine starts `canaveral-runtime-ID.service` and then runs `check` from that folder, if they are there. The system names no runtime, so a new one does not change it. `lab/runtime.sh` makes an example.
+
+An update brings the chosen runtimes of its release, or does not happen. When one does not work, the machine goes back to the release before. A new choice that does not work is set aside, and the others stay.
+
 ## Tracks
 
 Every build is made and signed once, from merged code. The same files then go from track to track, and only the signed list differs.
