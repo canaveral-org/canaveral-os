@@ -79,6 +79,7 @@ jobs:
           - { arch: x86-64, trial: encryption, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf swtpm cryptsetup-bin }
           - { arch: x86-64, trial: memory, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           - { arch: x86-64, trial: updates, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: runtimes, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           - { arch: x86-64, trial: release, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
     name: ${{ matrix.trial }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -103,7 +104,7 @@ jobs:
         if: matrix.trial != 'release'
         run: sh lab/build.sh 1 --measure
       - name: Build release 2
-        if: contains('scenario signing updates memory', matrix.trial)
+        if: contains('scenario signing updates memory runtimes', matrix.trial)
         run: sh lab/build.sh 2
       - name: Make the install medium
         if: contains('setup connection encryption', matrix.trial)
@@ -149,6 +150,11 @@ jobs:
           sh lab/build.sh 3 --broken
           sh lab/signing.sh build
           sh lab/updates.sh
+      - name: Choose runtimes, then update and roll back with them
+        if: matrix.trial == 'runtimes'
+        run: |
+          sh lab/build.sh 3
+          sh lab/runtime-scenario.sh
       # What the dev, nightly and stable jobs do, with keys made for this run and
       # a folder instead of GitHub. No key and no permission is needed for it.
       - name: Publish two builds and try them before and after
