@@ -1,0 +1,14 @@
+#!/bin/sh
+# Restarts this machine for WHAT, unless restart=no leaves that to someone else.
+# Usage: request-restart WHAT
+set -eu
+settings=/var/lib/canaveral-os/update.conf
+if [ -e "$settings" ] && [ "$(sed -n 's/^restart=//p' "$settings" | tail -n 1)" = no ]; then exit 0; fi
+# canaverald takes no other restart or shutdown while this is there.
+(set -C; echo "$1" > /run/canaveral-os/restart) 2>/dev/null || :
+# The unit belongs to the control interface, which then can still answer.
+if systemctl -q cat canaveral-os-restart.timer 2>/dev/null; then
+  systemctl start --no-block canaveral-os-restart.timer
+else
+  systemctl --no-block reboot
+fi

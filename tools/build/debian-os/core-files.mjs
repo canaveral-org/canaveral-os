@@ -91,6 +91,7 @@ const rules = [
   [/^\/usr\/lib\/systemd\/(?:systemd-bless-boot|system-generators\/systemd-bless-boot-generator)$/, 'update', 'Mark a release as working after its health check'],
   [program('bootctl'), 'update', 'Keep the boot loader current'],
   [/^\/usr\/lib\/systemd\/boot\/efi\/systemd-boot[a-z0-9]+\.efi\.signed$/, 'update', 'Keep the boot loader current'],
+  [program('find', 'tar', 'mktemp', 'readlink', 'chmod'), 'install-runtimes', 'Check and stage runtime extensions'],
   [program('systemd-sysext'), 'install-runtimes', 'Activate runtime and driver add-ons'],
 
   // The scripts of the system. Nothing connects this shell to a person.

@@ -116,15 +116,7 @@ forget_older() {
 restart() {
   say "$1"
   status restart-needed "$1"
-  [ "$(setting restart)" != no ] || exit 0
-  # canaverald takes no other restart or shutdown while this is there.
-  (set -C; echo update > "$run/restart") 2>/dev/null || :
-  # The unit belongs to the control interface, which then can still answer.
-  if systemctl -q cat canaveral-os-restart.timer 2>/dev/null; then
-    systemctl start --no-block canaveral-os-restart.timer
-  else
-    systemctl --no-block reboot
-  fi
+  "$here/request-restart" update
   exit 0
 }
 
@@ -318,6 +310,13 @@ done
 # This one makes room for the new one.
 before=$previous previous=
 status downloading "Installing release $next."
+if [ "$form" = boot ] && [ -s "$state/runtimes.conf" ]; then
+  # Before anything makes room, and long before the boot file.
+  if ! reason=$("$here/runtimes" --stage "$next"); then
+    look_around
+    give_up "Release $next is not installed. $reason This machine keeps running release $running."
+  fi
+fi
 if ! /usr/lib/systemd/systemd-sysupdate --definitions="$work/definitions" update "$next"; then
   look_around
   give_up "Release $next could not be installed. This machine keeps running release $running and tries again later."
@@ -336,4 +335,7 @@ if [ "$older" = true ]; then
   prefer "$next" "$before"
 fi
 sync
+if [ "$form" = boot ] && [ -d "$state/runtimes" ]; then
+  "$here/runtimes" --prune "$running" "$next"
+fi
 restart "Release $next is installed and starts at the next restart."

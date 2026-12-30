@@ -1,0 +1,399 @@
+#!/bin/sh
+# Optional runtimes of this machine. Each is a system extension that was
+# published with one release, and only that release can use it.
+#
+#   runtimes                   fetch what is chosen for the running release
+#   runtimes --stage VERSION   the same for a release that an update brings.
+#                              Prints the reason when that is not possible
+#   runtimes --prune VERSION...   forget what belongs to any other release
+#   runtimes --prepare         offer the checked ones to systemd-sysext
+#   runtimes --health trial|working   try the active ones
+#
+# /var/lib/canaveral-os/runtimes.conf holds the chosen ids, one on each line.
+# /var/lib/canaveral-os/runtimes/VERSION holds sets. A set is a folder with the
+# signed list, the files, and the ids they were fetched for. The link "next"
+# names the set for the next start, and "good" the last one that worked. A set is
+# on the disk before a link names it, and a link changes in one step, so a power
+# cut leaves the old set or the new one.
+#
+# /run/canaveral-os/runtimes.json says what is offered and what became of it.
+set -eu
+export LC_ALL=C
+umask 077
+here=/usr/lib/canaveral-os
+state=/var/lib/canaveral-os
+run=/run/canaveral-os
+boot=/efi/EFI/Linux
+store=$state/runtimes
+choice=$state/runtimes.conf
+# What this start found out.
+live=$run/runtimes
+# shellcheck source=/dev/null
+. /usr/lib/os-release
+running=$IMAGE_VERSION
+version=$running
+case $(uname -m) in aarch64) arch=arm64 ;; *) arch=x86-64 ;; esac
+
+say() { echo "canaveral-runtimes: $*" >&2; }
+setting() { [ ! -e "$state/update.conf" ] || sed -n "s/^$1=//p" "$state/update.conf" | tail -n 1; }
+has() { [ -f "$2" ] && grep -Fqx -- "$1" "$2"; }
+ids() { # the ids in FILE, or a failure when a line is something else
+  [ -e "$1" ] || return 0
+  ! grep -Evq '^([a-z0-9][a-z0-9-]{0,39})?$' "$1" || return 1
+  grep . "$1" | sort -u
+}
+problem() { say "$1: $2"; echo "$1 $2" >> "$live/problems"; }
+
+# The set that the link "next" or "good" names.
+named() {
+  link=$(readlink "$at/$1") || return 0
+  case $link in */*) ;; set.*) [ ! -d "$at/$link" ] || echo "$link" ;; esac
+}
+point() { # LINK SET
+  rm -f "${at:?}/$1.new"
+  ln -s "$2" "$at/$1.new" && mv -Tf "$at/$1.new" "$at/$1" && sync -f "$at"
+}
+tidy() { # Forget the sets that nothing uses.
+  for old in "$at"/set.*; do
+    [ -d "$old" ] || continue
+    case ${old##*/} in
+      "$(named next)"|"$(named good)"|"$(cat "$live/selected" 2>/dev/null)") ;;
+      *) rm -rf "${old:?}" ;;
+    esac
+  done
+}
+
+# Whether the list in SET is signed by someone who may publish for the track
+# that this machine followed when it fetched the set. That track stays the right
+# one when the machine later follows another, as for the release itself. The
+# clock can be wrong this early.
+signed() {
+  track=$(cat "$1/track" 2>/dev/null) || return 1
+  case $track in dev|nightly|stable) ;; *) return 1 ;; esac
+  mkdir -p "$work/gpg"
+  gpg --no-options --homedir "$work/gpg" --batch --no-autostart --no-default-keyring --lock-never \
+    --keyring "$here/tracks/$track/keys.gpg" --trust-model always --ignore-time-conflict --ignore-valid-from \
+    --verify "$1/SHA256SUMS.gpg" "$1/SHA256SUMS" > /dev/null 2>&1
+}
+# These four read the list in a set that is signed.
+file_of() { echo "canaveral-${track}_$version.runtime-$1-$arch.$2"; } # ID raw|json
+listed() { grep -q "^[0-9a-f]\{64\}  $(echo "$2" | sed 's/\./\\./g')\$" "$1/SHA256SUMS"; } # SET FILE
+checked() { # SET FILE
+  [ -f "$1/$2" ] && grep -Fqx "$(sha256sum < "$1/$2" | cut -d ' ' -f 1)  $2" "$1/SHA256SUMS"
+}
+offered() { sed -n "s/^[0-9a-f]\{64\}  $(file_of '\([a-z0-9-]*\)' json | sed 's/\./\\./g')\$/\1/p" "$1/SHA256SUMS"; } # SET
+
+fetch() { /usr/lib/systemd/systemd-pull raw --direct --verify=no "$folder/$1" - > "$new/$1"; }
+# A file that an older set has does not travel again.
+get() {
+  for old in "$at"/set.*/"$1"; do
+    [ -f "$old" ] && ln "$old" "$new/$1" || continue
+    ! checked "$new" "$1" || return 0
+    rm -f "${new:?}/$1"
+  done
+  fetch "$1" && checked "$new" "$1"
+}
+# A version means the same files for ever, so an older set that has them all is
+# enough. Then a runtime can also go without the server.
+reuse() {
+  for old in "$at"/set.*; do
+    [ "$old" != "$new" ] && signed "$old" || continue
+    names=
+    for id in $(offered "$old"); do names="$names $(file_of "$id" json)"; done
+    for id in $chosen; do names="$names $(file_of "$id" json) $(file_of "$id" raw)"; done
+    whole=true
+    for name in $names; do checked "$old" "$name" || whole=false; done
+    [ "$whole" = true ] || continue
+    for name in track SHA256SUMS SHA256SUMS.gpg $names; do ln -f "$old/$name" "$new/$name" || return 1; done
+    return 0
+  done
+  return 1
+}
+download() {
+  rm -f "${new:?}"/*
+  track=$followed
+  why="This machine follows no track, so it cannot get runtimes."
+  case $track in dev|nightly|stable) echo "$track" > "$new/track" ;; *) return 1 ;; esac
+  source=$(setting source)
+  [ -n "$source" ] || source=$(cat "$here/update-source")
+  why="The address of the update server is not valid."
+  case $source in *[!A-Za-z0-9._:/~-]*) return 1 ;; http://*|https://*) ;; *) return 1 ;; esac
+  folder=${source%/}/$(cat "$here/tracks/$track/folder")
+  why="The update server did not send the signed list of the $track track."
+  fetch SHA256SUMS && fetch SHA256SUMS.gpg || return 1
+  why="Nobody who may publish for the $track track signed the update list."
+  signed "$new" || return 1
+  why="The update list is no longer valid."
+  expires=$(sed -n 's/^[0-9a-f]\{64\}  expires-\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)$/\1/p' "$new/SHA256SUMS" | sort | head -n 1)
+  [ -n "$expires" ] && [ "$(date -u +%Y%m%d)" -le "$(echo "$expires" | tr -d -)" ] || return 1
+  for id in $(offered "$new"); do
+    bad=$id why="The description of runtime $id did not arrive, or it was changed."
+    get "$(file_of "$id" json)" || return 1
+  done
+  bad=
+  for id in $chosen; do
+    { listed "$new" "$(file_of "$id" json)" && listed "$new" "$(file_of "$id" raw)"; } || bad="$bad $id"
+  done
+  why="Release $version has no runtime$bad for this kind of machine."
+  [ -z "$bad" ] || return 1
+  for id in $chosen; do
+    bad=$id why="Runtime $id did not arrive, or it was changed."
+    get "$(file_of "$id" raw)" || return 1
+  done
+  bad=
+}
+# Make a set of what is chosen, for release $version. Fails with the reason in
+# $why and the ids it is about in $bad, or with 2 when the choice changed.
+stage() {
+  [ -z "$new" ] || rm -rf "${new:?}"
+  new='' bad='' at=$store/$version
+  why="The file with the chosen runtimes has a line that is not an id."
+  chosen=$(ids "$choice") || return 1
+  followed=$(setting track)
+  why="This machine cannot write the runtimes to its disk."
+  mkdir -p "$at" && new=$(mktemp -d "$at/set.XXXXXXXX") || return 1
+  reuse || download || return 1
+  why="This machine cannot write the runtimes to its disk."
+  printf '%s\n' "$chosen" > "$new/ids" || return 1
+  # What did not work here does not get in the way of an update.
+  for id in $aside; do ! has "$id" "$new/ids" || echo "$id" >> "$new/aside"; done
+  sync -f "$new" || return 1
+  # Whoever changes a choice holds this lock.
+  exec 8> "$run/update-settings.lock"
+  flock 8
+  result=0
+  if [ "$(setting track)" != "$followed" ] || [ "$(ids "$choice")" != "$chosen" ]; then
+    result=2 why="The settings changed meanwhile."
+  else
+    point next "${new##*/}" && new='' || result=1
+  fi
+  exec 8>&-
+  [ "$result" = 0 ] || return "$result"
+  tidy
+}
+
+# Show the descriptions in SET, when it is signed.
+describe() {
+  signed "$1" || return 1
+  mkdir -p "$live/descriptions"
+  for id in $(offered "$1"); do
+    ! checked "$1" "$(file_of "$id" json)" || cat "$1/$(file_of "$id" json)" > "$live/descriptions/$id"
+  done
+}
+report() { # the chosen ids
+  comma=
+  {
+    printf '{"schema":1,"version":"%s","runtimes":[' "$running"
+    for id in $({
+      [ ! -d "$live/descriptions" ] || (cd "$live/descriptions" && find . -type f | cut -c 3-)
+      printf '%s\n' "$1"
+      cat "$live/active"
+    } | sort -u); do
+      reason=$(sed -n "s/^$id //p" "$live/problems" | tail -n 1)
+      now=available
+      if [ -n "$reason" ]; then now=failed
+      elif has "$id" "$live/active"; then now=active
+      elif printf '%s\n' "$1" | grep -Fqx -- "$id"; then now=chosen
+      fi
+      printf '%s{"id":"%s","state":"%s"' "$comma" "$id" "$now"
+      [ -z "$reason" ] || printf ',"reason":"%s"' "$reason"
+      [ ! -f "$live/descriptions/$id" ] || printf ',"description":%s' "$(cat "$live/descriptions/$id")"
+      printf '}'
+      comma=,
+    done
+    echo ']}'
+  } > "$run/runtimes.json.new"
+  chmod 644 "$run/runtimes.json.new"
+  mv "$run/runtimes.json.new" "$run/runtimes.json"
+}
+
+# Whether ID is in the selected set but was not in the last one that worked.
+newcomer() {
+  [ "$selected" != "$good" ] &&
+    { [ -z "$good" ] || ! has "$1" "$at/$good/ids" || has "$1" "$at/$good/aside"; }
+}
+set_aside() { # ID...
+  { cat "$at/$selected/aside" 2>/dev/null || :; printf '%s\n' "$@"; } | sort -u > "$at/$selected/aside.new"
+  sync -f "$at"
+  mv "$at/$selected/aside.new" "$at/$selected/aside"
+  sync -f "$at"
+}
+offer() { # Offer SET to systemd-sysext. Fails when a part of it cannot be used.
+  [ -n "$1" ] || return 0
+  if ! wanted=$(ids "$at/$1/ids"); then say "the ids in $1 are damaged"; return 1; fi
+  if ! describe "$at/$1"; then
+    for id in $wanted; do problem "$id" "Its list is damaged, or nobody who may publish for this machine signed it."; done
+    return 1
+  fi
+  whole=true
+  mkdir -p "$work/image"
+  for id in $wanted; do
+    raw=$at/$1/$(file_of "$id" raw)
+    if has "$id" "$at/$1/aside"; then
+      problem "$id" "It did not work at its first start, so it is set aside."
+    elif ! checked "$at/$1" "${raw##*/}"; then
+      problem "$id" "Its file is damaged, or belongs to another release or kind of machine."
+      whole=false
+    elif ! "$here/runtime-image" "$id" "$version" "$arch" "$raw" "$work/image"; then
+      problem "$id" "It is made for something else, or has files outside its own folder."
+      whole=false
+    else
+      ln -s "$raw" "/run/extensions/canaveral-runtime-$id.raw"
+      echo "$id" >> "$live/offered"
+    fi
+  done
+  [ "$whole" = true ]
+}
+prepare() {
+  rm -rf /run/canaveral-os/runtimes
+  mkdir -p "$live"
+  : > "$live/problems"
+  : > "$live/active"
+  good=$(named good) next=$(named next)
+  selected=${next:-$good}
+  if [ -n "$selected" ] && [ "$selected" != "$good" ]; then
+    # A new runtime can stop the machine before anything checks it.
+    starts=$(grep -c . "$at/$selected/starts" 2>/dev/null) || starts=0
+    if [ "$starts" -ge 3 ]; then
+      for id in $(ids "$at/$selected/ids"); do ! newcomer "$id" || set_aside "$id"; done
+    else
+      echo start >> "$at/$selected/starts" && sync -f "$at" || say "cannot count this start"
+    fi
+  fi
+  if ! offer "$selected" && [ -n "$good" ] && [ "$selected" != "$good" ]; then
+    say "the last runtimes that worked stay"
+    rm -f /run/extensions/canaveral-runtime-*.raw /run/canaveral-os/runtimes/offered
+    selected=$good
+    offer "$good" || :
+  fi
+  echo "$selected" > "$live/selected"
+}
+
+try() { # Start ID and run its own check. Fails with the reason in $why.
+  why="It is not active."
+  [ -e "/usr/lib/extension-release.d/extension-release.canaveral-runtime-$1" ] || return 1
+  unit=canaveral-runtime-$1.service
+  if [ -e "/usr/lib/systemd/system/$unit" ]; then
+    why="Its service does not start."
+    timeout 60 systemctl start "$unit" || return 1
+  fi
+  why="Its check failed."
+  [ ! -e "/usr/lib/canaveral-runtimes/$1/check" ] || timeout -k 2 30 "/usr/lib/canaveral-runtimes/$1/check" >&2
+}
+# Fails when this release is on trial and has to go. 2 means that a new runtime
+# does not work and is gone after the next start.
+health() { # trial or working
+  mkdir -p "$live"
+  before=$(cat "$live/problems" 2>/dev/null) || before=
+  : > "$live/problems"
+  : > "$live/active"
+  good=$(named good) next=$(named next)
+  selected=$(cat "$live/selected" 2>/dev/null) || selected=
+  latest=${next:-$good}
+  choices=$(ids "$choice") || { say "the file with the chosen runtimes has a line that is not an id"; choices=; }
+  chosen=$choices
+  if [ -n "$latest" ]; then chosen=$(ids "$at/$latest/ids") || chosen=$choices; fi
+  # systemd read all units before the runtimes brought theirs.
+  set -- "$1" /usr/lib/systemd/system/canaveral-runtime-*
+  [ ! -e "$2" ] || systemctl daemon-reload
+  works=true gone=
+  for id in $(printf '%s\n' "$chosen" "$(cat "$live/offered" 2>/dev/null)" | sort -u); do
+    if ! has "$id" "$live/offered"; then
+      why=$(printf '%s\n' "$before" | sed -n "s/^$id //p" | tail -n 1)
+      problem "$id" "${why:-It is not active.}"
+      [ -n "$selected" ] && has "$id" "$at/$selected/aside" || works=false
+    elif try "$id"; then
+      echo "$id" >> "$live/active"
+    else
+      problem "$id" "$why"
+      if [ "$1" = working ] && newcomer "$id"; then
+        [ ! -e "/usr/lib/systemd/system/canaveral-runtime-$id.service" ] ||
+          systemctl stop --no-block "canaveral-runtime-$id.service" || :
+        gone="$gone $id"
+      else
+        works=false
+      fi
+    fi
+  done
+  report "$chosen"
+  [ "$works" = true ] || [ "$1" = working ] || return 1
+  if [ -n "$selected" ]; then
+    # shellcheck disable=SC2086 # one word for each id
+    [ -z "$gone" ] || set_aside $gone
+    if [ "$works" = true ] && [ "$selected" = "$next" ] && [ "$selected" != "$good" ]; then point good "$selected"; fi
+    rm -f "${at:?}/$selected/starts"
+    tidy
+  fi
+  # The choice changed while another release ran, or came with the disk.
+  if [ "$choices" != "$chosen" ] || { [ -z "$latest" ] && [ -n "$choices" ]; }; then
+    systemctl start --no-block canaveral-os-runtimes.service
+  fi
+  [ -z "$gone" ] || return 2
+  [ "$works" = true ] || say "release $running worked before, so it stays"
+}
+
+# The releases that are installed and start at the next restart.
+waiting() {
+  for file in "$boot"/canaveral_*+[1-9]-*.efi; do
+    [ -e "$file" ] || continue
+    file=${file##*/canaveral_}
+    [ "${file%%+*}" = "$running" ] || echo "${file%%+*}"
+  done
+}
+stage_again() { # until the choice stays the same
+  while :; do
+    result=0
+    stage || result=$?
+    [ "$result" = 2 ] || return "$result"
+  done
+}
+fetch_chosen() {
+  exec 9> "$run/update.lock"
+  flock 9
+  mkdir -p "$live"
+  : > "$live/problems"
+  [ -e "$live/active" ] || : > "$live/active"
+  if ! stage_again; then
+    say "$why"
+    [ -z "$new" ] || describe "$new" || :
+    for id in ${bad:-$chosen}; do has "$id" "$live/active" || problem "$id" "$why"; done
+    report "$chosen"
+    exit 1
+  fi
+  describe "$at/$(named next)" || :
+  report "$chosen"
+  wanted=$chosen
+  for version in $(waiting); do
+    stage_again || { say "$why Release $version is installed and starts at the next restart."; exit 1; }
+  done
+  if [ "$wanted" = "$(sort -u "$live/active")" ]; then say "nothing has to change"; exit 0; fi
+  say "the chosen runtimes start at the next restart"
+  "$here/request-restart" runtimes
+}
+
+action=${1:-}
+[ $# -eq 0 ] || shift
+if [ "$action" = --prune ]; then
+  for old in "$store"/*; do
+    case " $* " in *" ${old##*/} "*) ;; *) rm -rf "${old:?}" ;; esac
+  done
+  exit 0
+fi
+case " $(cat /proc/cmdline) " in
+  *' canaveral.state='*) say "a system that runs from memory has no runtimes"; exit 0 ;;
+esac
+[ -d "$run" ] || mkdir -m 755 "$run"
+at=$store/$version new='' aside=''
+work=$(mktemp -d "$run/runtimes.XXXXXXXX")
+trap 'rm -rf "${work:?}"; [ -z "$new" ] || rm -rf "${new:?}"' EXIT
+trap 'exit 1' INT TERM
+case $action in
+  '') fetch_chosen ;;
+  --stage)
+    aside=$(cat "$at/$(named next)/aside" 2>/dev/null) || aside=
+    version=$1
+    stage || { echo "$why"; exit 1; } ;;
+  --prepare) [ ! -d "$at" ] || prepare ;;
+  --health) health "$1" ;;
+  *) sed -n '5,10p' "$0" >&2; exit 2 ;;
+esac

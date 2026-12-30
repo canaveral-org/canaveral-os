@@ -28,6 +28,8 @@ function machine(t) {
   write('update', readFileSync(source('mkosi.extra/usr/lib/canaveral-os/update'), 'utf8')
     .replace('. /usr/lib/os-release', 'IMAGE_VERSION=20261227.4').replaceAll('/usr/lib/canaveral-os', './os')
     .replaceAll('/usr/lib/systemd/', './').replaceAll('/var/lib/', './var/').replaceAll('=/run/', '=./run/').replaceAll('/efi/', './efi/').replaceAll('/dev/canaveral/', './dev/').replace('/proc/cmdline', 'cmdline'));
+  write('os/request-restart', readFileSync(source('mkosi.extra/usr/lib/canaveral-os/request-restart'), 'utf8')
+    .replaceAll('/var/lib/', './var/').replaceAll('/run/', './run/'), 0o755);
   write('cmdline', 'root=/dev/mapper/root ro\n');
   for (const name of readdirSync(source('mkosi.extra/usr/lib/canaveral-os/transfers'))) {
     write(`os/transfers/${name}`, readFileSync(source(`mkosi.extra/usr/lib/canaveral-os/transfers/${name}`)));
@@ -437,4 +439,22 @@ test('an update carries only the used part of a slot, all of it with checksums',
   for (const broken of [checksums(0), checksums(9, { block: 0 }), checksums(9, { block: 3000 })]) {
     assert.throws(() => verityLayout(write('tree.raw', broken)), /Damaged checksum partition/);
   }
+});
+
+test('disk updates stage chosen runtimes before asking sysupdate to install a boot file', t => {
+  const { write, settings, list, update, read } = machine(t);
+  settings(['track=dev', 'restart=no']);
+  list('canaveral-dev_20261228.1.boot-x86-64.efi', future);
+  write('var/canaveral-os/runtimes.conf', 'marker\n');
+  write('os/runtimes', '#!/bin/sh\necho "$*" > runtime-stage\n[ -e runtime-ready ] || { echo "Release 20261228.1 has no runtime marker."; exit 1; }\n', 0o755);
+  let result = update();
+  assert.equal(result.installs, null);
+  assert.match(result.says, /is not installed. Release 20261228.1 has no runtime marker. This machine keeps/);
+  assert.equal(read('runtime-stage'), '--stage 20261228.1\n');
+
+  write('runtime-ready');
+  write('systemd-sysupdate', '#!/bin/sh\n[ -f runtime-stage ] || exit 1\necho "$*" > installed\n', 0o755);
+  result = update();
+  assert.equal(result.installs, '20261228.1');
+  assert.equal(result.restarts, false);
 });

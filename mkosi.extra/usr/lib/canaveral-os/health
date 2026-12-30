@@ -129,5 +129,19 @@ if [ "$keeps" = disk ]; then
   done > "$had.new"
   mv "$had.new" "$had"
 fi
+
+# Optional runtimes go back together with a release that they do not work on.
+restart=no
+if [ -z "$keeps" ] && { [ -s /var/lib/canaveral-os/runtimes.conf ] || [ -d /var/lib/canaveral-os/runtimes ]; }; then
+  when=working
+  if on_trial; then when=trial; fi
+  /usr/lib/canaveral-os/runtimes --health "$when"
+  case $? in
+    0) ;;
+    2) restart=yes; warn "a new runtime does not work and is set aside" ", see /run/canaveral-os/runtimes.json" ;;
+    *) fail "a chosen runtime does not work, see /run/canaveral-os/runtimes.json" ;;
+  esac
+fi
 report healthy "$warning"
 say "OK release $IMAGE_VERSION$detail"
+[ "$restart" = no ] || /usr/lib/canaveral-os/request-restart runtimes
