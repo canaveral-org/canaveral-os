@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { before, checkSame, complete, days, fileName, files, isVersion, listLines, nextReleases, page, parseList, record, tracks, versions } from './lists.mjs';
+import { before, checkRuntime, checkSame, complete, days, fileName, isVersion, listLines, nextReleases, page, parseList, record, runtimeFile, tracks, versions } from './lists.mjs';
 import { directoryStore, githubStore } from './store.mjs';
 
 const source = path => fileURLToPath(new URL(`../../${path}`, import.meta.url));
@@ -117,6 +117,15 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     });
   }
 
+  function describeRuntime(file, version, path) {
+    if (runtimeFile(file)?.type !== 'json') return;
+    let description;
+    try { description = JSON.parse(readFileSync(path, 'utf8')); } catch {
+      throw new Error(`Invalid description for ${file} of ${version}`);
+    }
+    checkRuntime(file, version, description);
+  }
+
   // The checksums of a candidate, from a list of the track it comes from.
   async function check(track, version, candidate) {
     const from = before[track] ?? 'dev';
@@ -128,10 +137,13 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     if (!found) throw new Error(`Release ${version} is not on the list of this candidate`);
     complete(version, found);
     for (const [file, sha256] of found) {
-      if (await digest(join(candidate, fileName(from, version, file))) !== sha256) throw new Error(`Changed after it was signed: ${file} of ${version}`);
+      const path = join(candidate, fileName(from, version, file));
+      if (await digest(path) !== sha256) throw new Error(`Changed after it was signed: ${file} of ${version}`);
+      describeRuntime(file, version, path);
     }
     const written = JSON.parse(readFileSync(join(candidate, fileName(from, version, record)), 'utf8'));
-    if (written.version !== version || written.files.length !== files.length - 1 ||
+    if (written.version !== version || written.files.length !== found.size - 1 ||
+        new Set(written.files.map(({ name }) => name)).size !== written.files.length ||
         written.files.some(({ name, sha256 }) => name === record || found.get(name) !== sha256)) {
       throw new Error(`The record of ${version} describes other files`);
     }
@@ -223,6 +235,7 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
         copyFileSync(path, join(candidate, fileName('dev', version, name)));
       }
       complete(version, found);
+      for (const file of found.keys()) describeRuntime(file, version, join(candidate, fileName('dev', version, file)));
       writeFileSync(join(candidate, fileName('dev', version, record)), `${JSON.stringify({ schema: 1, version, ...about, files: described }, null, 2)}\n`);
       // Only for the trial. The real list follows once that has passed.
       sign('dev', candidate, inDays(2));

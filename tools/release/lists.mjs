@@ -48,16 +48,48 @@ export function parseList(track, text) {
     const parsed = parseName(name ?? '');
     if (parsed?.track !== track) throw new Error(`Unexpected line in the list of ${track}: ${line}`);
     if (!releases.has(parsed.version)) releases.set(parsed.version, new Map());
+    if (releases.get(parsed.version).has(parsed.file)) throw new Error(`Duplicate file in the list of ${track}: ${name}`);
     releases.get(parsed.version).set(parsed.file, sha256);
   }
   return { releases, expires };
 }
-/// A new release has every file, for both kinds of machine, and no other.
+/// An optional runtime comes as an image and its description, for one kind of machine.
+export function runtimeFile(file) {
+  const match = /^runtime-([a-z0-9][a-z0-9-]{0,39})-(arm64|x86-64)\.(raw|json)$/.exec(file);
+  if (!match) return null;
+  const [, id, arch, type] = match;
+  return { id, arch, type };
+}
+
+export function checkRuntime(file, version, description) {
+  const { id, arch } = runtimeFile(file);
+  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const needs = {
+    virtualization: value => typeof value === 'boolean',
+    memoryMiB: value => Number.isSafeInteger(value) && value >= 0,
+    diskMiB: value => Number.isSafeInteger(value) && value >= 0,
+  };
+  if (!object(description) || Object.keys(description).length !== 6 ||
+      description.schema !== 1 || description.id !== id || description.arch !== arch ||
+      description.version !== version || typeof description.title !== 'string' || !description.title.trim() ||
+      !object(description.needs) || Object.entries(description.needs).some(([key, value]) =>
+        !Object.hasOwn(needs, key) || !needs[key](value))) {
+    throw new Error(`Invalid description for ${file} of ${version}`);
+  }
+}
+
+/// A new release has the required files for both kinds of machine and any runtime pairs.
 export function complete(version, found) {
   const missing = files.filter(file => !found.has(file));
   if (missing.length) throw new Error(`Release ${version} lacks ${missing.join(', ')}`);
-  const extra = [...found.keys()].filter(file => !files.includes(file));
+  const extra = [...found.keys()].filter(file => !files.includes(file) && !runtimeFile(file));
   if (extra.length) throw new Error(`Release ${version} has unexpected files: ${extra.join(', ')}`);
+  for (const file of found.keys()) {
+    const runtime = runtimeFile(file);
+    if (!runtime) continue;
+    const other = runtime.type === 'raw' ? 'json' : 'raw';
+    if (!found.has(file.slice(0, -runtime.type.length) + other)) throw new Error(`Release ${version} has no pair for ${file}`);
+  }
 }
 export const versions = releases => [...releases.keys()].sort(compareVersions).reverse();
 
@@ -65,8 +97,13 @@ export const versions = releases => [...releases.keys()].sort(compareVersions).r
 /// track to its releases.
 export function checkSame(version, found, lists) {
   for (const [track, releases] of lists) {
-    for (const [file, sha256] of releases.get(version) ?? []) {
+    const was = releases.get(version);
+    if (!was) continue;
+    for (const [file, sha256] of was) {
       if (found.get(file) !== sha256) throw new Error(`Release ${version} is on ${track} with another ${file}`);
+    }
+    for (const file of found.keys()) {
+      if (!was.has(file)) throw new Error(`Release ${version} is on ${track} without ${file}`);
     }
   }
 }
