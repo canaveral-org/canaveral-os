@@ -12,7 +12,7 @@
 // takes the place of GitHub.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { constants, createReadStream, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -34,9 +34,17 @@ export const inDays = (count, now = Date.now()) => new Date(now + count * 864e5)
 
 const sleep = time => { if (time) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, time); };
 
+// Looks into the image of a runtime exactly as a machine does before it uses it.
+// Only root can mount it.
+function inspectImage(path, { id, arch }, version, at) {
+  const [program, ...first] = process.getuid() === 0 ? ['sh'] : ['sudo', '-n', 'sh'];
+  execFileSync(program, [...first, source('mkosi.extra/usr/lib/canaveral-os/runtime-image'), id, version, arch, path, at],
+    { stdio: ['ignore', 'inherit', 'inherit'] });
+}
+
 /// `keys` is the folder with the public keys, and `key` the file with the secret
 /// one. `pause` is how long to wait before asking GitHub the same again.
-export function releases({ store, keys, key, work, pause = 5000 }) {
+export function releases({ store, keys, key, work, pause = 5000, inspect = inspectImage }) {
   function persist(times, action) {
     for (let time = 1; ; time++) {
       try { return action(); } catch (error) {
@@ -117,8 +125,15 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     });
   }
 
-  function describeRuntime(file, version, path) {
-    if (runtimeFile(file)?.type !== 'json') return;
+  function inspectRuntime(file, version, path) {
+    const runtime = runtimeFile(file);
+    if (!runtime) return;
+    if (runtime.type === 'raw') {
+      try { inspect(path, runtime, version, temporary()); } catch (error) {
+        throw new Error(`${file} of ${version} is another runtime, or nothing here can look into it`, { cause: error });
+      }
+      return;
+    }
     let description;
     try { description = JSON.parse(readFileSync(path, 'utf8')); } catch {
       throw new Error(`Invalid description for ${file} of ${version}`);
@@ -139,7 +154,7 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     for (const [file, sha256] of found) {
       const path = join(candidate, fileName(from, version, file));
       if (await digest(path) !== sha256) throw new Error(`Changed after it was signed: ${file} of ${version}`);
-      describeRuntime(file, version, path);
+      inspectRuntime(file, version, path);
     }
     const written = JSON.parse(readFileSync(join(candidate, fileName(from, version, record)), 'utf8'));
     if (written.version !== version || written.files.length !== found.size - 1 ||
@@ -189,6 +204,9 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
     for (const [file] of added) symlinkSync(resolve(candidate, fileName(from, version, file)), join(stage, fileName(track, version, file)));
     const signed = sign(track, stage, until, listLines(track, new Map([...next].filter(([one]) => one !== version))));
 
+    const names = parseList(track, readFileSync(signed[0], 'utf8')).releases.get(version);
+    for (const [file, sha256] of added) if (names?.get(file) !== sha256) throw new Error(`Changed after it was checked: ${file} of ${version}`);
+
     // First the files, then the list that names them, and only then away with
     // what no list names any more.
     const missing = [];
@@ -228,14 +246,15 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
       const found = new Map([[record, '']]);
       const described = [];
       for (const name of readdirSync(from).sort()) {
-        const path = join(from, name);
+        // Everything after this is about the copy.
+        const path = join(candidate, fileName('dev', version, name));
+        copyFileSync(join(from, name), path);
         const sha256 = await digest(path);
         found.set(name, sha256);
         described.push({ name, bytes: statSync(path).size, sha256 });
-        copyFileSync(path, join(candidate, fileName('dev', version, name)));
       }
       complete(version, found);
-      for (const file of found.keys()) describeRuntime(file, version, join(candidate, fileName('dev', version, file)));
+      for (const file of found.keys()) inspectRuntime(file, version, join(candidate, fileName('dev', version, file)));
       writeFileSync(join(candidate, fileName('dev', version, record)), `${JSON.stringify({ schema: 1, version, ...about, files: described }, null, 2)}\n`);
       // Only for the trial. The real list follows once that has passed.
       sign('dev', candidate, inDays(2));
@@ -256,8 +275,11 @@ export function releases({ store, keys, key, work, pause = 5000 }) {
       return version;
     },
     /// `after` is the release that the trial updated from.
-    async publish(track, version, candidate, after) {
+    async publish(track, version, offered, after) {
       if (!isVersion(version)) throw new Error(`No version: ${version}`);
+      // Nobody else has this copy, so what is checked is what goes out.
+      const candidate = temporary();
+      for (const name of readdirSync(offered)) copyFileSync(join(offered, name), join(candidate, name), constants.COPYFILE_FICLONE);
       const { from, found } = await check(track, version, candidate);
       const all = new Map(tracks.map(one => [one, read(one)]));
       checkSame(version, found, [...all].map(([one, { releases: listed }]) => [one, listed]));

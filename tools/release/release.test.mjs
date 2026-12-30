@@ -89,7 +89,9 @@ function workshop(t, kind) {
   const root = join(dir, 'server'), work = join(dir, 'work'), calls = [];
   mkdirSync(root); mkdirSync(work);
   const store = kind === 'github' ? githubStore('canaveralorg/canaveral-os', fakeGithub(root, calls)) : directoryStore(root);
-  const as = (key, over = store) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0 });
+  const as = (key, over = store, look) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0,
+    // The image of a runtime needs a kernel that can mount it, so here it is a text.
+    inspect: look ?? ((path, { id, arch }, of) => assert.equal(readFileSync(path, 'utf8'), `${id} ${of} ${arch}`)) });
   // A build with its own content in each file.
   const candidate = async (version, content = version, extra = {}) => {
     const parts = mkdtempSync(join(work, 'parts-')), to = mkdtempSync(join(work, 'candidate-'));
@@ -383,7 +385,7 @@ both('runtime pairs for one or both kinds of machine move byte for byte', async 
   const version = '20261228.11.1';
   const extra = {};
   for (const [id, arch] of [['mark-1', 'x86-64'], ['second', 'arm64'], ['second', 'x86-64']]) {
-    extra[`runtime-${id}-${arch}.raw`] = `${id} ${arch}`;
+    extra[`runtime-${id}-${arch}.raw`] = `${id} ${version} ${arch}`;
     extra[`runtime-${id}-${arch}.json`] = JSON.stringify(runtimeDescription(id, version, arch));
   }
   const offered = await candidate(version, version, extra);
@@ -415,6 +417,30 @@ test('a version already published cannot gain a new runtime', async t => {
   const version = '20261228.11.1';
   await as('dev').publish('dev', version, await candidate(version));
   await assert.rejects(as('dev').publish('dev', version, await candidate(version, version,
-    { 'runtime-marker-arm64.raw': 'marker', 'runtime-marker-arm64.json': JSON.stringify(runtimeDescription('marker', version, 'arm64')) })),
+    { 'runtime-marker-arm64.raw': `marker ${version} arm64`, 'runtime-marker-arm64.json': JSON.stringify(runtimeDescription('marker', version, 'arm64')) })),
   /another build\.json|without runtime-marker/);
+});
+
+both('an image that is another runtime than its name says is never signed', async ({ as, candidate, fetched, listed }) => {
+  const version = '20261228.11.1';
+  const files = (image, id = 'marker') => ({ [`runtime-${id}-arm64.raw`]: image, [`runtime-${id}-arm64.json`]: JSON.stringify(runtimeDescription(id, version, 'arm64')) });
+  for (const image of ['second 20261228.11.1 arm64', 'marker 20261228.11.2 arm64', 'marker 20261228.11.1 x86-64']) {
+    await assert.rejects(candidate(version, version, files(image)), /is another runtime/);
+  }
+  // Each track looks again, also when the one before did not.
+  const offered = await candidate(version, version, files(`marker ${version} arm64`));
+  await assert.rejects(as('dev', undefined, () => { throw new Error('no'); }).publish('dev', version, offered), /is another runtime/);
+  assert.deepEqual(listed('dev'), []);
+  await as('dev').publish('dev', version, offered);
+  await assert.rejects(as('dev', undefined, () => { throw new Error('no'); }).publish('nightly', version, await fetched('dev')), /is another runtime/);
+  assert.deepEqual(listed('nightly'), []);
+});
+
+both('what is checked is what goes out, also when the candidate changes meanwhile', async ({ as, candidate, fetched }) => {
+  const version = '20261228.11.1', raw = 'runtime-marker-arm64.raw';
+  const offered = await candidate(version, version, { [raw]: `marker ${version} arm64`,
+    'runtime-marker-arm64.json': JSON.stringify(runtimeDescription('marker', version, 'arm64')) });
+  const swap = () => writeFileSync(join(offered, fileName('dev', version, raw)), 'something else');
+  await as('dev', undefined, swap).publish('dev', version, offered);
+  assert.equal(readFileSync(join(await fetched('dev'), fileName('dev', version, raw)), 'utf8'), `marker ${version} arm64`);
 });
