@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { buildVersion, compareVersions, fileName, files, nextReleases, parseList, parseName, record, versions } from './lists.mjs';
+import { buildVersion, compareVersions, fileName, files, nextReleases, page, parseList, parseName, record, versions } from './lists.mjs';
 import { nightlyChoice, reachesDaemon, unprotected } from './plan.mjs';
 import { inDays, releases } from './release.mjs';
 import { directoryStore, githubStore } from './store.mjs';
@@ -115,6 +115,14 @@ test('a version is the date, the number and the attempt of a run', () => {
   }
   assert.deepEqual(['20261228.9.1', '20261228.10.1', '20261228.9.2', '20261227.99.1'].sort(compareVersions),
     ['20261227.99.1', '20261228.9.1', '20261228.9.2', '20261228.10.1']);
+});
+
+test('a page says how to verify a build from before the organisation was renamed, while it lists one', () => {
+  const now = { version: '20261231.2.1', ...about }, before = { version: '20261230.1.1', ...about, os: { ...about.os, repository: 'canaveralorg/canaveral-os' } };
+  const text = records => page('dev', records, '2027-01-30');
+  for (const records of [[now], [now, before]]) assert.match(text(records), /gh attestation verify FILE --repo canaveral-org\/canaveral-os`/);
+  assert.match(text([now, before]), /Use `--repo canaveralorg\/canaveral-os` for it/);
+  assert.doesNotMatch(text([now]), /canaveralorg/);
 });
 
 test('the name of a file is what the updater of a machine looks for', () => {
