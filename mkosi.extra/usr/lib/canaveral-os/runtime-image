@@ -1,0 +1,35 @@
+#!/bin/sh
+# Inspect a checked image without running anything from it.
+set -eu
+id=$1 version=$2 arch=$3 raw=$4
+mountpoint=$5
+mount -t erofs -o loop,ro,nosuid,nodev,noexec "$raw" "$mountpoint"
+trap 'cd /; umount "$mountpoint"' EXIT
+cd "$mountpoint"
+release=./usr/lib/extension-release.d/extension-release.canaveral-runtime-$id
+[ -f "$release" ] && [ ! -L "$release" ]
+# Do not read the file as shell code.
+[ "$(cat "$release")" = "$(printf 'ID=debian\nSYSEXT_LEVEL=%s\nARCHITECTURE=%s\n' "$version" "$arch")" ]
+find . -exec sh -ec '
+  id=$1 release=$2
+  shift 2
+  for path do
+    [ ! -L "$path" ] && [ ! -u "$path" ] && [ ! -g "$path" ] || exit 1
+    case $path in
+      .|./usr|./usr/lib|./usr/lib/extension-release.d|./usr/lib/systemd|./usr/lib/systemd/system)
+        [ -n "$(find "$path" -maxdepth 0 -type d -uid 0 -gid 0 -perm 0755 -print)" ] ;;
+      ./usr/lib/canaveral-runtimes|./usr/lib/canaveral-runtimes/"$id")
+        [ -n "$(find "$path" -maxdepth 0 -type d -uid 0 -gid 0 -perm 0755 -print)" ] && [ ! -L "${path#.}" ] ;;
+      ./usr/lib/canaveral-runtimes/"$id"/*)
+        { [ -d "$path" ] || [ -f "$path" ]; } && [ ! -e "${path#.}" ] && [ ! -L "${path#.}" ] ;;
+      "$release"|./usr/lib/systemd/system/canaveral-runtime-"$id".*)
+        [ -f "$path" ] && [ ! -e "${path#.}" ] && [ ! -L "${path#.}" ] ;;
+      *) exit 1 ;;
+    esac || exit 1
+  done
+' sh "$id" "$release" {} +
+# Overlay attributes can hide files even when their names are allowed.
+# GNU tar lists extended attributes and ACLs next to the file permissions.
+LC_ALL=C tar --xattrs --xattrs-include='*' --acls --selinux -cvvf /dev/null . > "$mountpoint.list" 2> "$mountpoint.errors"
+[ ! -s "$mountpoint.errors" ]
+! grep -q '^.\{10\}[*+.]' "$mountpoint.list" || exit 1

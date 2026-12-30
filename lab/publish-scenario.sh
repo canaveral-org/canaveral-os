@@ -21,6 +21,20 @@ for version in $old $new; do
     case $lab_arch in arm64) other=x86-64 ;; *) other=arm64 ;; esac
     echo "stand-in $version" > "$(echo "$file" | sed "s/\\(.*\\)$lab_arch/\\1$other/")"
   done
+  if [ "$version" = $new ]; then
+    # A runtime comes along, and one with the image of another does not.
+    sh "$here/runtime.sh" "$new" marker "$work/files-$new"
+    rm -rf "$work/files-wrong" "$work/candidate-wrong"
+    cp -R "$work/files-$new" "$work/files-wrong"
+    cp "$work/files-$new/runtime-marker-$lab_arch.raw" "$work/files-wrong/runtime-other-$lab_arch.raw"
+    sed 's/"id":"marker"/"id":"other"/' "$work/files-$new/runtime-marker-$lab_arch.json" > "$work/files-wrong/runtime-other-$lab_arch.json"
+    if LIST_KEY=$keys/list-dev.key release offer "$new" "$work/files-wrong" "$work/candidate-wrong" 2> "$work/wrong.log"; then
+      echo "FAIL: a runtime with the image of another was signed" >&2; exit 1
+    fi
+    cat "$work/wrong.log"
+    grep -q "runtime-other-$lab_arch.raw of $new is another runtime" "$work/wrong.log"
+    rm -rf "$work/files-wrong" "$work/candidate-wrong"
+  fi
   LIST_KEY=$keys/list-dev.key release offer "$version" "$work/files-$version" "$work/candidate-$version"
   if [ "$version" = $old ]; then
     LIST_KEY=$keys/list-dev.key release publish dev $old "$work/candidate-$old"

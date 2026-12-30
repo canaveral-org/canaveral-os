@@ -1,7 +1,7 @@
 [Unit]
 Description=Canaveral OS release health probe
 Documentation=https://github.com/seventwo-studio/canaveral
-After=local-fs.target network-online.target canaveral-join.service
+After=local-fs.target network-online.target canaveral-join.service systemd-sysext.service
 Wants=network-online.target
 Before=boot-complete.target
 # A new release that fails its probe reboots. systemd-boot counts the attempt

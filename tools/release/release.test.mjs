@@ -89,11 +89,14 @@ function workshop(t, kind) {
   const root = join(dir, 'server'), work = join(dir, 'work'), calls = [];
   mkdirSync(root); mkdirSync(work);
   const store = kind === 'github' ? githubStore('canaveralorg/canaveral-os', fakeGithub(root, calls)) : directoryStore(root);
-  const as = (key, over = store) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0 });
+  const as = (key, over = store, look) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0,
+    // The image of a runtime needs a kernel that can mount it, so here it is a text.
+    inspect: look ?? ((path, { id, arch }, of) => assert.equal(readFileSync(path, 'utf8'), `${id} ${of} ${arch}`)) });
   // A build with its own content in each file.
-  const candidate = async (version, content = version) => {
+  const candidate = async (version, content = version, extra = {}) => {
     const parts = mkdtempSync(join(work, 'parts-')), to = mkdtempSync(join(work, 'candidate-'));
     for (const file of files) if (file !== record) writeFileSync(join(parts, file), `${file} ${content}`);
+    for (const [file, contents] of Object.entries(extra)) writeFileSync(join(parts, file), contents);
     await as('dev').offer(version, parts, to, about);
     return to;
   };
@@ -373,4 +376,71 @@ test('keys that are open to another branch than main, or a stable one without ap
   for (const types of [['User', 'User'], ['Team']]) {
     assert.match(unprotected('os-stable', { ...reviewed, protection_rules: by(...types) }, main), /More people than the owner/);
   }
+});
+
+const runtimeDescription = (id, version, arch) => ({ schema: 1, id, title: 'Marker', version, arch,
+  needs: { virtualization: false, memoryMiB: 0, diskMiB: 1 } });
+
+both('runtime pairs for one or both kinds of machine move byte for byte', async ({ as, candidate, fetched }) => {
+  const version = '20261228.11.1';
+  const extra = {};
+  for (const [id, arch] of [['mark-1', 'x86-64'], ['second', 'arm64'], ['second', 'x86-64']]) {
+    extra[`runtime-${id}-${arch}.raw`] = `${id} ${version} ${arch}`;
+    extra[`runtime-${id}-${arch}.json`] = JSON.stringify(runtimeDescription(id, version, arch));
+  }
+  const offered = await candidate(version, version, extra);
+  await as('dev').publish('dev', version, offered);
+  await as('dev').publish('nightly', version, await fetched('dev'));
+  await as('stable').publish('stable', version, await fetched('nightly'));
+  const stable = await fetched('stable');
+  for (const [file, content] of Object.entries(extra)) assert.equal(readFileSync(join(stable, fileName('stable', version, file)), 'utf8'), content);
+});
+
+test('a runtime has a complete pair and a description for its own release and architecture', async t => {
+  const { candidate } = workshop(t, 'directory');
+  const id = 'mark-1', version = '20261228.11.1', arch = 'arm64';
+  const raw = `runtime-${id}-${arch}.raw`, json = `runtime-${id}-${arch}.json`;
+  const describe = runtimeDescription(id, version, arch);
+  await assert.rejects(candidate(version, version, { [raw]: 'marker' }), /no pair/);
+  await assert.rejects(candidate(version, version, { [json]: JSON.stringify(describe) }), /no pair/);
+  for (const bad of ['Bad', '-bad', 'b.d', 'b'.repeat(41)]) {
+    await assert.rejects(candidate(version, version, { [`runtime-${bad}-arm64.raw`]: 'marker', [`runtime-${bad}-arm64.json`]: '{}' }), /unexpected files/);
+  }
+  for (const wrong of [{ id: 'other' }, { schema: 2 }, { arch: 'x86-64' }, { version: '20261228.11.2' },
+    { title: '' }, { needs: { unknown: true } }, { needs: { memoryMiB: -1 } }, { extra: 'unexpected' }]) {
+    await assert.rejects(candidate(version, version, { [raw]: 'marker', [json]: JSON.stringify({ ...describe, ...wrong }) }), /Invalid description/);
+  }
+});
+
+test('a version already published cannot gain a new runtime', async t => {
+  const { as, candidate } = workshop(t, 'directory');
+  const version = '20261228.11.1';
+  await as('dev').publish('dev', version, await candidate(version));
+  await assert.rejects(as('dev').publish('dev', version, await candidate(version, version,
+    { 'runtime-marker-arm64.raw': `marker ${version} arm64`, 'runtime-marker-arm64.json': JSON.stringify(runtimeDescription('marker', version, 'arm64')) })),
+  /another build\.json|without runtime-marker/);
+});
+
+both('an image that is another runtime than its name says is never signed', async ({ as, candidate, fetched, listed }) => {
+  const version = '20261228.11.1';
+  const files = (image, id = 'marker') => ({ [`runtime-${id}-arm64.raw`]: image, [`runtime-${id}-arm64.json`]: JSON.stringify(runtimeDescription(id, version, 'arm64')) });
+  for (const image of ['second 20261228.11.1 arm64', 'marker 20261228.11.2 arm64', 'marker 20261228.11.1 x86-64']) {
+    await assert.rejects(candidate(version, version, files(image)), /is another runtime/);
+  }
+  // Each track looks again, also when the one before did not.
+  const offered = await candidate(version, version, files(`marker ${version} arm64`));
+  await assert.rejects(as('dev', undefined, () => { throw new Error('no'); }).publish('dev', version, offered), /is another runtime/);
+  assert.deepEqual(listed('dev'), []);
+  await as('dev').publish('dev', version, offered);
+  await assert.rejects(as('dev', undefined, () => { throw new Error('no'); }).publish('nightly', version, await fetched('dev')), /is another runtime/);
+  assert.deepEqual(listed('nightly'), []);
+});
+
+both('what is checked is what goes out, also when the candidate changes meanwhile', async ({ as, candidate, fetched }) => {
+  const version = '20261228.11.1', raw = 'runtime-marker-arm64.raw';
+  const offered = await candidate(version, version, { [raw]: `marker ${version} arm64`,
+    'runtime-marker-arm64.json': JSON.stringify(runtimeDescription('marker', version, 'arm64')) });
+  const swap = () => writeFileSync(join(offered, fileName('dev', version, raw)), 'something else');
+  await as('dev', undefined, swap).publish('dev', version, offered);
+  assert.equal(readFileSync(join(await fetched('dev'), fileName('dev', version, raw)), 'utf8'), `marker ${version} arm64`);
 });
