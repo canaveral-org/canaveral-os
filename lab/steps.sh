@@ -43,6 +43,14 @@ boot_probe() {
   if [ -n "${CANAVERAL_OS_DAEMON:-}" ]; then probe="$probe with canaverald"; fi
   node_wait "$node" "$probe" "$2" "${boot_limit:-900}" || { machine_state; die "release $1 did not pass its probe"; }
 }
+# Whether a machine that has just started reaches its kernel. On a busy host the
+# firmware of the lab sometimes stops for good before that.
+kernel_starts() {
+  node_wait "$node" "Linux version" 0 "${boot_limit:-180}" && return 0
+  machine_state
+  echo "the machine said before it stopped:"; node_log "$node" 0 | tail -n 20
+  return 1
+}
 # Whether QEMU still runs, and where its processors are, for a machine that says nothing.
 machine_state() {
   _d=$(node_dir "$node")

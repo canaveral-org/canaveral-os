@@ -25,6 +25,17 @@ machine() { # NODE PORT [QEMU OPTION...]
   mirror_start
   node_install "$node"
   power_on "$@"
+  # Only here, before the trial begins, and only once: nothing of the system ran.
+  if ! kernel_starts; then
+    echo "note: the firmware stopped before the kernel, so this machine starts again from new"
+    qemu=$(cat "$dir/qemu.pid")
+    node_stop "$node"
+    for _ in $(seq 100); do kill -0 "$qemu" 2>/dev/null || break; sleep 0.1; done
+    rm -f "$dir/serial.sock" "$dir/monitor/sock"
+    mv "$dir/serial.log" "$dir/stopped.log"
+    node_install "$node"
+    power_on "$@"
+  fi
   booted 1 0
 }
 power_on() { node_start "$node" -monitor "unix:$dir/monitor/sock,server=on,wait=off" "$@"; }
