@@ -37,6 +37,8 @@ chmod +x "$build/rustup-init"
 CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s' "--remap-path-prefix=$CARGO_HOME=/cargo" "--remap-path-prefix=$core=/canaveral")
 CFLAGS="-ffile-prefix-map=$CARGO_HOME=/cargo -ffile-prefix-map=$core=/canaveral"
 export CARGO_ENCODED_RUSTFLAGS CFLAGS
+# As one piece it takes 5 minutes longer, and 4 MB less of the image.
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 (cd "$core" && "$CARGO_HOME/bin/cargo" rustc --quiet --locked --release --target-dir "$build/core" -p canaverald --bin canaverald -- -C strip=symbols)
 install -m 0755 "$build/core/release/canaverald" "$out/"
 unit=src/apps/daemon/install/fixtures/canaveral-core.service
