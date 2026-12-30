@@ -1,0 +1,185 @@
+name: Nightly build
+# Tries the newest dev build for longer and on both kinds of machine. When it
+# passes, the same files go to the nightly track. When it fails, the last nightly
+# build stays, this run is red and the page of the track says what happened.
+on:
+  schedule:
+    - cron: '11 23 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      protected: ${{ steps.plan.outputs.protected }}
+      go: ${{ steps.plan.outputs.go }}
+      version: ${{ steps.plan.outputs.version }}
+      from: ${{ steps.plan.outputs.from }}
+      after: ${{ steps.plan.outputs.after }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Choose the build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/release/plan.mjs nightly >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+      # Dev can drop this build before the trials end.
+      - name: Get it from the dev track
+        if: steps.plan.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: node tools/release/release.mjs fetch dev "$VERSION" candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.plan.outputs.go == 'true'
+        with:
+          name: candidate
+          path: candidate
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Get the release that the trial updates from
+        if: steps.plan.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ steps.plan.outputs.from }}
+          TRACK: ${{ steps.plan.outputs.track }}
+        run: node tools/release/release.mjs fetch "$TRACK" "$FROM" previous
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.plan.outputs.go == 'true'
+        with:
+          name: previous
+          path: previous
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  trial:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Hosted arm64 runners have no KVM, so QEMU imitates the processor.
+          - { arch: arm64, runner: ubuntu-24.04-arm, emulate: 1, qemu: qemu-system-arm qemu-efi-aarch64 }
+          - { arch: x86-64, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+    name: trial (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    container:
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      options: --privileged -v /dev:/dev
+    env:
+      CANAVERAL_OS_WORK: /work
+      CANAVERAL_OS_EMULATE: ${{ matrix.emulate }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install QEMU from the snapshot of the image
+        run: sh tools/ci/build-tools.sh ${{ matrix.qemu }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+          path: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: previous
+          path: previous
+      - name: Install it, update to it and go back from it
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          FROM: ${{ needs.plan.outputs.from }}
+        run: sh tools/release/try.sh candidate "$VERSION" previous "$FROM"
+
+  # The long trials of the lab, on the commit of the build. They need a console,
+  # so they build their own images.
+  lab:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/os.yaml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+
+  publish:
+    needs: [plan, trial, lab]
+    if: always() && needs.plan.outputs.protected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: os-dev
+    permissions:
+      contents: write
+    concurrency:
+      group: os-track-nightly
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.trial.result == 'success' && needs.lab.result == 'success'
+        with:
+          name: candidate
+          path: candidate
+      - name: Put the build on the nightly track, or keep the last one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST_KEY_TEXT: ${{ secrets.LIST_KEY }}
+          GO: ${{ needs.plan.outputs.go }}
+          PASSED: ${{ needs.trial.result == 'success' && needs.lab.result == 'success' }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          AFTER: ${{ needs.plan.outputs.after }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case $GO:$PASSED in
+            true:true) sh tools/release/with-key.sh publish nightly "$VERSION" candidate "$AFTER" ;;
+            true:*)
+              echo "::error title=Nightly build::Build $VERSION did not pass its trials, so nightly keeps the last one."
+              sh tools/release/with-key.sh renew nightly "Build $VERSION did not pass [its trials]($RUN_URL) on $(date -u +%F), so this track keeps the last one that did." ;;
+            *) sh tools/release/with-key.sh renew nightly ;;
+          esac
+
+  # The list of dev counts for 30 days. Without merges nobody else renews it.
+  renew-dev:
+    needs: plan
+    if: needs.plan.outputs.protected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: os-dev
+    permissions:
+      contents: write
+    concurrency:
+      group: os-track-dev
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Sign the list of dev again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST_KEY_TEXT: ${{ secrets.LIST_KEY }}
+        run: sh tools/release/with-key.sh renew dev

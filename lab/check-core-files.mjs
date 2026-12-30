@@ -1,10 +1,11 @@
 // Fails when the finished image holds a file, driver or program that nobody
-// gave a reason, a driver that is not where the rules put it, or a way to log
-// in. Only an image for the lab may have its root console, with --lab.
+// gave a reason, a driver that is not where the rules put it, a way to log in,
+// or private data. Only an image for the lab may have its root console and the
+// name of its machine, with --lab.
 // Usage: check-core-files.mjs [--lab] SLOT BOOT_FILE PACK...
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { coreFiles, unexpectedEarlyPaths } from '../tools/build/debian-os/core-files.mjs';
 import { planDrivers } from '../tools/build/debian-os/drivers.mjs';
@@ -12,12 +13,15 @@ import { measureCore } from '../tools/build/debian-os/image.mjs';
 import { listInitrdPaths } from '../tools/build/debian-os/initrd.mjs';
 import { rootEntries } from '../tools/build/debian-os/inventory.mjs';
 import { filesIn, logins } from '../tools/build/debian-os/logins.mjs';
+import { privateData } from '../tools/build/debian-os/private.mjs';
 
 const lab = process.argv[2] === '--lab';
 const [slot, boot, ...packs] = process.argv.slice(lab ? 3 : 2);
 if (!packs.length) throw new Error('No packs to check');
 // A pack becomes part of the system, and early boot can start anything.
 const named = (part, problems) => problems.map(problem => `${part}: ${problem}`);
+const secrets = (entries, read) => lab ? [] : privateData(entries, read, hostname());
+const bytesIn = root => path => readFileSync(join(root, path.slice(1)));
 const work = mkdtempSync(join(tmpdir(), 'core-files-'));
 try {
   const extract = (image, to) => {
@@ -40,10 +44,13 @@ try {
   const kept = coreFiles(root, entries, { lab });
   const problems = [
     ...lab ? [] : logins(entries, filesIn(root), commandLine),
+    ...secrets(entries, bytesIn(root)),
     ...named('early boot', logins([...earlyFiles.values()], path => earlyFiles.get(path).data.toString())),
+    ...named('early boot', secrets([...earlyFiles.values()], path => earlyFiles.get(path).data)),
     ...packs.flatMap(pack => {
       const files = extract(pack, join(work, basename(pack)));
-      return named(basename(pack), logins(rootEntries(files), filesIn(files)));
+      const inside = rootEntries(files);
+      return named(basename(pack), [...logins(inside, filesIn(files)), ...secrets(inside, bytesIn(files))]);
     }),
     ...entries.filter(({ path, type }) => type !== 'directory' && !kept.has(path)).map(({ path }) => `No reason to ship: ${path}`),
     ...modules.filter(module => !plan.core.has(module)).map(module => `Not a core driver: ${module}`),

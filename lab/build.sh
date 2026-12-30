@@ -7,7 +7,7 @@
 # Output: releases/VERSION/ in the work directory or its pair-x86-64 subdirectory.
 set -eu
 version=${1:-}
-case $version in ''|*[!A-Za-z0-9-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
+case $version in ''|.*|*[!A-Za-z0-9.-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
 shift
 target=
 if [ "${1:-}" = --x86-64 ]; then target=x86-64; shift; fi
@@ -143,8 +143,10 @@ if [ -n "$daemon" ]; then
   install -m 0644 "$unit" "$units/canaveral-core.service"
   install -m 0644 "$src/mkosi.profiles/dev/mkosi.extra/usr/lib/sysusers.d/canaveral-core.conf" \
     "$tree/usr/lib/sysusers.d/canaveral-core.conf"
-  printf '%s\n' '{"installation_name":"Canaveral OS lab","node_name":"canaveral-os-lab"}' \
-    > "$tree/etc/canaveral-core/config.json"
+  # A real node gets its name when it joins a cluster, so its image has none.
+  config='{}'
+  [ -z "$lab" ] || config='{"installation_name":"Canaveral OS lab","node_name":"canaveral-os-lab"}'
+  printf '%s\n' "$config" > "$tree/etc/canaveral-core/config.json"
   printf '%s\n' '[Unit]' 'Wants=canaveral-core.service' 'After=canaveral-core.service' \
     '[Service]' 'Environment=CANAVERAL_HEALTH_CORE=1' > "$units/canaveral-health.service.d/core.conf"
 fi

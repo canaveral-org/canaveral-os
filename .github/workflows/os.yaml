@@ -3,6 +3,10 @@ on:
   pull_request:
   merge_group:
     types: [checks_requested]
+  # The nightly job runs all of this again on the commit of a build.
+  workflow_call:
+    inputs:
+      commit: { type: string, required: true }
 permissions:
   contents: read
 concurrency:
@@ -17,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.commit }}
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -24,11 +29,15 @@ jobs:
           node-version: '24.22.3'
       - name: Check shell and JavaScript syntax
         run: sh tools/ci/check-syntax.sh
+      - name: Test the release tracks, and who can sign for them
+        run: node --test tools/release/*.test.mjs
       - name: Check the age of the pinned Debian packages
         run: node tools/ci/snapshot-age.mjs
       - name: Find out whether the change can affect an image
         id: scope
-        run: sh tools/ci/image-scope.sh HEAD^1 >> "$GITHUB_OUTPUT"
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: if [ -n "$COMMIT" ]; then echo image=true; else sh tools/ci/image-scope.sh HEAD^1; fi >> "$GITHUB_OUTPUT"
 
   # The installer and the connection screen, with the compiler of the image.
   rust:
@@ -41,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Install the build tools from the snapshot of the image
         run: |
@@ -69,6 +79,7 @@ jobs:
           - { arch: x86-64, trial: encryption, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf swtpm cryptsetup-bin }
           - { arch: x86-64, trial: memory, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
           - { arch: x86-64, trial: updates, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
+          - { arch: x86-64, trial: release, runner: ubuntu-24.04, emulate: 0, qemu: qemu-system-x86 ovmf }
     name: ${{ matrix.trial }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -84,16 +95,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Install the build tools from the snapshot of the image
-        run: |
-          sh tools/ci/use-snapshot.sh
-          apt-get install -y -qq --no-install-recommends \
-            ca-certificates mkosi apt systemd systemd-boot systemd-boot-efi systemd-ukify systemd-repart systemd-container \
-            dosfstools fdisk mtools erofs-utils kmod busybox-static socat rsync curl jq nodejs zstd file cpio e2fsprogs xz-utils iproute2 udhcpd cargo gcc libc6-dev \
-            sbsigntool openssl gpg gpg-agent libcryptsetup12 \
-            debian-archive-keyring python3 uidmap ipxe-qemu ${{ matrix.qemu }} >/dev/null
+        run: sh tools/ci/build-tools.sh ${{ matrix.qemu }}
       - name: Build release 1, and check its size and contents
+        if: matrix.trial != 'release'
         run: sh lab/build.sh 1 --measure
       - name: Build release 2
         if: contains('scenario signing updates memory', matrix.trial)
@@ -142,6 +149,11 @@ jobs:
           sh lab/build.sh 3 --broken
           sh lab/signing.sh build
           sh lab/updates.sh
+      # What the dev, nightly and stable jobs do, with keys made for this run and
+      # a folder instead of GitHub. No key and no permission is needed for it.
+      - name: Publish two builds and try them before and after
+        if: matrix.trial == 'release'
+        run: sh lab/publish-scenario.sh
       - name: Show the console of the machine
         if: failure()
         run: tail -c 20000 "$(ls -t /work/nodes/*/serial.log | head -n 1)" || true

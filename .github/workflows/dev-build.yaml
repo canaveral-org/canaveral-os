@@ -1,0 +1,262 @@
+name: Dev build
+run-name: Dev build ${{ github.run_number }}
+# Builds what was merged, signs it, tries it and puts it on the dev track. Every
+# trigger starts from main, and the environments with the keys open only there.
+on:
+  push:
+    branches: [main]
+  # A merge in canaveralorg/canaveral starts this too. It can choose nothing
+  # about what is built: that is always the newest commit of both.
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Release that the trial updates from. Empty is the newest, "none" only tries a new disk.
+        type: string
+  # In case the start from the other repository did not arrive.
+  schedule:
+    - cron: '23 * * * *'
+permissions: {}
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      version: ${{ steps.plan.outputs.version }}
+      core: ${{ steps.plan.outputs.core }}
+      from: ${{ steps.plan.outputs.from }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Find out what to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: node tools/release/plan.mjs dev "$FROM" >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+      - name: Get the release that the trial updates from
+        if: steps.plan.outputs.from != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ steps.plan.outputs.from }}
+        run: node tools/release/release.mjs fetch dev "$FROM" previous
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.plan.outputs.from != ''
+        with:
+          name: previous
+          path: previous
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # Programs of others run while these are compiled, so this job has no key.
+  programs:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: x86-64, runner: ubuntu-24.04 }
+    name: programs (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: canaveralorg/canaveral
+          ref: ${{ needs.plan.outputs.core }}
+          path: core
+          persist-credentials: false
+      - name: Install the compilers from the snapshot of the image
+        run: |
+          sh tools/ci/use-snapshot.sh
+          apt-get install -y -qq --no-install-recommends ca-certificates curl cargo gcc libc6-dev >/dev/null
+      - name: Compile canaverald, the installer and the connection screen
+        run: sh tools/release/programs.sh core programs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: programs-${{ matrix.arch }}
+          path: programs
+          if-no-files-found: error
+          retention-days: 3
+
+  # Makes both images and signs what starts them.
+  build:
+    needs: [plan, programs]
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: x86-64, runner: ubuntu-24.04 }
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    environment: os-dev
+    permissions:
+      contents: read
+    container:
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      options: --privileged -v /dev:/dev
+    env:
+      CANAVERAL_OS_WORK: /work
+      CANAVERAL_OS_KEYS: /work/keys
+      DEBIAN_FRONTEND: noninteractive
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools from the snapshot of the image
+        run: sh tools/ci/build-tools.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: programs-${{ matrix.arch }}
+          path: programs
+      - name: Build and sign the image that nobody can log in to
+        env:
+          BOOT_KEY: ${{ secrets.BOOT_KEY }}
+        run: |
+          mkdir -p /work
+          cp -R signing /work/keys
+          (umask 077; printf '%s\n' "$BOOT_KEY" > /work/keys/boot.key)
+          unset BOOT_KEY
+          trap 'rm -f /work/keys/boot.key' EXIT
+          chmod +x programs/canaver*
+          CANAVERAL_OS_DAEMON=$PWD/programs/canaverald CANAVERAL_CORE_SRC=$PWD/programs/core \
+            CANAVERAL_OS_CONNECTION=$PWD/programs/canaveral-connection CANAVERAL_OS_SETUP=$PWD/programs/canaveral-setup \
+            sh lab/build.sh "$VERSION" --product --measure
+      - name: Take the files that machines download, and check who signed them
+        run: sh tools/release/collect.sh "$VERSION" files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: files-${{ matrix.arch }}
+          path: files
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # A machine takes only what a signed list names, also in the trial. This list
+  # has only this build and counts for two days.
+  offer:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: os-dev
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: files-*
+          path: files
+          merge-multiple: true
+      - name: Describe the build and sign its list
+        env:
+          LIST_KEY_TEXT: ${{ secrets.LIST_KEY }}
+          OS_COMMIT: ${{ github.sha }}
+          CORE_COMMIT: ${{ needs.plan.outputs.core }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: sh tools/release/with-key.sh offer "$VERSION" files candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate
+          path: candidate
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # The same files that machines will download. The trial on arm64 has to imitate
+  # its processor and takes too long here, so nightly does that one.
+  trial:
+    needs: [plan, offer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      image: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      options: --privileged -v /dev:/dev
+    env:
+      CANAVERAL_OS_WORK: /work
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install QEMU from the snapshot of the image
+        run: sh tools/ci/build-tools.sh qemu-system-x86 ovmf
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+          path: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.from != ''
+        with:
+          name: previous
+          path: previous
+      - name: Install it, update to it and go back from it
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          FROM: ${{ needs.plan.outputs.from }}
+        run: sh tools/release/try.sh candidate "$VERSION" previous "$FROM"
+
+  publish:
+    needs: [plan, trial]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: os-dev
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # One at a time, and none is dropped for a later one.
+    concurrency:
+      group: os-track-dev
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+          path: candidate
+      - name: Let GitHub sign where the files come from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: candidate/canaveral-dev_*
+      - name: Put the build on the dev track
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST_KEY_TEXT: ${{ secrets.LIST_KEY }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: sh tools/release/with-key.sh publish dev "$VERSION" candidate

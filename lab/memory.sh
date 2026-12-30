@@ -12,7 +12,7 @@
 #   canaveral-memory-disk_VERSION.raw  for a disk, which also gets the data
 set -eu
 version=${1:-}
-case $version in ''|*[!A-Za-z0-9-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
+case $version in ''|.*|*[!A-Za-z0-9.-]*) echo "invalid version: $version" >&2; exit 2 ;; esac
 shift
 [ $# -gt 0 ] || set -- network
 src=$(cd "$(dirname "$0")/.." && pwd -P)
