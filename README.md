@@ -1,7 +1,7 @@
 <h1>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.svg">
-  <img src=".github/assets/hero-light.svg" alt="Canaveral OS: a small Debian that runs Canaveral and updates itself" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img src="docs/assets/hero-light.svg" alt="Canaveral OS: a small Debian that runs Canaveral and updates itself" width="100%">
 </picture>
 </h1>
 
