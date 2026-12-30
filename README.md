@@ -1,8 +1,19 @@
-# Canaveral OS
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img src="docs/assets/hero-light.svg" alt="Canaveral OS: a small Debian that runs Canaveral and updates itself" width="100%">
+</picture>
+</h1>
 
-The Debian-based operating system images for [Canaveral](https://github.com/canaveralorg/canaveral).
+The Debian-based operating system images for [Canaveral](https://github.com/canaveralorg/canaveral). A machine keeps two releases, A and B. It installs an update beside the running one and returns to the previous one by itself when the new one does not start or fails its health check.
+
+[Tracks](#tracks) · [Lab](#lab) · [Checks](#checks) · [Canaveral](https://github.com/canaveralorg/canaveral)
+
+## Lab
 
 The mkosi image definition lives at the repository root. The Apple silicon lab uses Lima and needs a separate Canaveral core checkout to build the daemon and CLI. Keep the two checkouts as siblings or set `CANAVERAL_CORE_SRC` to the core checkout before running `./dev lab`. Run `./dev vm` to exercise the A/B update and rollback in the lab.
+
+## Releases and updates
 
 A machine only starts and installs signed releases. The lab signs with its own keys, which it makes in its work folder. Set `CANAVERAL_OS_KEYS` to use another folder. `tools/signing/make-keys.sh make FOLDER` makes a set of keys, and `make-keys.sh replace boot|dev|stable FOLDER` replaces one. `tools/signing/sign-list.sh` signs the list of releases of a track. They need `gpg`, OpenSSL 3 or newer and Node.js. Never commit a key.
 
@@ -17,6 +28,8 @@ A machine looks for updates itself, once it follows a track. Its choices are in 
 | `older=yes` | once, go to the newest release of the track even when it is older |
 
 `systemctl start canaveral-os-update-now.service` approves the release that waits, and `canaveral-os-go-back.service` returns to the previous one, which gets three tries like a new one. `/run/canaveral-os/update.json` says what the machine is doing. A release that does not start, hangs or fails its health check is undone by itself and then skipped.
+
+## Images and install media
 
 `lab/build.sh VERSION --product` builds the image for a real node, which gives nobody a way to log in. Without `--product` the image has a root shell on its serial console, for the trials. `lab/medium.sh VERSION` then makes the install medium of that release. A machine that starts from it changes no disk by itself. It waits until its operator approves one with `canaveral os install`, which also writes the medium with `canaveral os medium`. When the machine has no usable network, its screen asks for the connection.
 
