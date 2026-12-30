@@ -43,6 +43,24 @@ boot_probe() {
   if [ -n "${CANAVERAL_OS_DAEMON:-}" ]; then probe="$probe with canaverald"; fi
   node_wait "$node" "$probe" "$2" "${boot_limit:-900}" || { machine_state; die "release $1 did not pass its probe"; }
 }
+# Whether a machine that has just started is stuck in its firmware, which
+# sometimes happens on a busy host, always at the same place. It is when there is
+# no kernel after three minutes, and then for ten seconds the processor stays
+# in that page of memory and nothing is printed. Any other hang is a failure of
+# the trial. Another version of the firmware can have another place.
+firmware_stop=000000007e380
+firmware_stuck() {
+  node_wait "$node" "Linux version" 0 "${boot_limit:-180}" && return 1
+  stuck_size=$(log_size "$node")
+  for _ in 1 2 3 4 5; do
+    machine_state | grep -q "RIP=${firmware_stop}[0-9a-f]\{3\} " || return 1
+    sleep 2
+  done
+  [ "$(log_size "$node")" = "$stuck_size" ] || return 1
+  if node_log "$node" 0 | grep -a -q "Linux version"; then return 1; fi
+  machine_state
+  echo "the machine said before it stopped:"; node_log "$node" 0 | tail -n 20
+}
 # Whether QEMU still runs, and where its processors are, for a machine that says nothing.
 machine_state() {
   _d=$(node_dir "$node")

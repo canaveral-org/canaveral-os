@@ -25,8 +25,22 @@ machine() { # NODE PORT [QEMU OPTION...]
   mirror_start
   node_install "$node"
   power_on "$@"
+  # Only here, before the trial begins, and only once: nothing of the system ran.
+  if firmware_stuck; then
+    echo "note: the firmware stopped before the kernel, so this machine starts again from new"
+    qemu=$(cat "$dir/qemu.pid")
+    kill "$qemu"
+    for _ in $(seq 100); do runs "$qemu" || break; sleep 0.1; done
+    if runs "$qemu"; then die "the machine that stopped does not end"; fi
+    rm -f "$dir/qemu.pid" "$dir/serial.sock" "$dir/monitor/sock"
+    mv "$dir/serial.log" "$dir/stopped.log"
+    node_install "$node"
+    power_on "$@"
+  fi
   booted 1 0
 }
+# Not for a process that ended and that nobody asked about yet.
+runs() { kill -0 "$1" 2>/dev/null && ! grep -q '^State:.*Z' "/proc/$1/status" 2>/dev/null; }
 power_on() { node_start "$node" -monitor "unix:$dir/monitor/sock,server=on,wait=off" "$@"; }
 says() { # says "description" STATE "part of the message"
   report=$(run "cat /run/canaveral-os/update.json") || die "$1: there is no status"
