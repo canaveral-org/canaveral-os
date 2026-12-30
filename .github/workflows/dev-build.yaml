@@ -5,7 +5,7 @@ run-name: Dev build ${{ github.run_number }}
 on:
   push:
     branches: [main]
-  # A merge in canaveralorg/canaveral starts this too. It can choose nothing
+  # A merge in canaveral-org/canaveral starts this too. It can choose nothing
   # about what is built: that is always the newest commit of both.
   workflow_dispatch:
     inputs:
@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: canaveralorg/canaveral
+          repository: canaveral-org/canaveral
           ref: ${{ needs.plan.outputs.core }}
           path: core
           persist-credentials: false

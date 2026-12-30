@@ -4,14 +4,14 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { buildVersion, compareVersions, fileName, files, nextReleases, parseList, parseName, record, versions } from './lists.mjs';
+import { buildVersion, compareVersions, fileName, files, nextReleases, page, parseList, parseName, record, versions } from './lists.mjs';
 import { nightlyChoice, reachesDaemon, unprotected } from './plan.mjs';
 import { inDays, releases } from './release.mjs';
 import { directoryStore, githubStore } from './store.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
-const about = { os: { repository: 'canaveralorg/canaveral-os', commit: 'a'.repeat(40) },
-  canaveral: { repository: 'canaveralorg/canaveral', commit: 'b'.repeat(40) }, debian: '2026-12-27', run: null };
+const about = { os: { repository: 'canaveral-org/canaveral-os', commit: 'a'.repeat(40) },
+  canaveral: { repository: 'canaveral-org/canaveral', commit: 'b'.repeat(40) }, debian: '2026-12-27', run: null };
 
 // Stand-in for gpg: a signature is the name of the key with the checksum of the
 // list, and a keyring is the names of its keys. The trial uses the real one.
@@ -88,7 +88,7 @@ function workshop(t, kind) {
   for (const key of ['dev', 'stable', 'other']) writeFileSync(join(dir, `${key}.key`), `${key}\n`);
   const root = join(dir, 'server'), work = join(dir, 'work'), calls = [];
   mkdirSync(root); mkdirSync(work);
-  const store = kind === 'github' ? githubStore('canaveralorg/canaveral-os', fakeGithub(root, calls)) : directoryStore(root);
+  const store = kind === 'github' ? githubStore('canaveral-org/canaveral-os', fakeGithub(root, calls)) : directoryStore(root);
   const as = (key, over = store) => releases({ store: over, keys: join(dir, 'keys'), key: key && join(dir, `${key}.key`), work, pause: 0 });
   // A build with its own content in each file.
   const candidate = async (version, content = version) => {
@@ -115,6 +115,14 @@ test('a version is the date, the number and the attempt of a run', () => {
   }
   assert.deepEqual(['20261228.9.1', '20261228.10.1', '20261228.9.2', '20261227.99.1'].sort(compareVersions),
     ['20261227.99.1', '20261228.9.1', '20261228.9.2', '20261228.10.1']);
+});
+
+test('a page says how to verify a build from before the organisation was renamed, while it lists one', () => {
+  const now = { version: '20261231.2.1', ...about }, before = { version: '20261230.1.1', ...about, os: { ...about.os, repository: 'canaveralorg/canaveral-os' } };
+  const text = records => page('dev', records, '2027-01-30');
+  for (const records of [[now], [now, before]]) assert.match(text(records), /gh attestation verify FILE --repo canaveral-org\/canaveral-os`/);
+  assert.match(text([now, before]), /retry with `--repo canaveralorg\/canaveral-os`/);
+  assert.doesNotMatch(text([now]), /canaveralorg/);
 });
 
 test('the name of a file is what the updater of a machine looks for', () => {
@@ -218,7 +226,7 @@ both('a publication that stops at any moment leaves a good list, and the next on
       if (name === 'upload' && args[0].length > 1) shop.store.upload(folder, args[0].slice(0, 1));
       throw new Error('stopped');
     };
-    const fresh = shop.calls.length ? githubStore('canaveralorg/canaveral-os', fakeGithub(shop.root, [])) : shop.store;
+    const fresh = shop.calls.length ? githubStore('canaveral-org/canaveral-os', fakeGithub(shop.root, [])) : shop.store;
     Object.assign(shop.store, fresh);
     await shop.as('dev', failing).publish('dev', first, candidates[0]);
     left = stop;
@@ -245,7 +253,7 @@ both('the first publication can stop at any moment too', async shop => {
   for (let stop = 0; stop < files.length + 6; stop++) {
     rmSync(shop.root, { recursive: true });
     mkdirSync(shop.root);
-    if (shop.calls.length) Object.assign(shop.store, githubStore('canaveralorg/canaveral-os', fakeGithub(shop.root, [])));
+    if (shop.calls.length) Object.assign(shop.store, githubStore('canaveral-org/canaveral-os', fakeGithub(shop.root, [])));
     let left = stop;
     const failing = { ...shop.store };
     for (const name of ['create', 'upload', 'rename', 'remove', 'describe']) failing[name] = (folder, ...args) => {

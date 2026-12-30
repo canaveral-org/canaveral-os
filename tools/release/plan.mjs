@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { buildVersion, compareVersions, isVersion, versions } from './lists.mjs';
 import { fromEnvironment } from './release.mjs';
 
-const core = 'canaveralorg/canaveral';
+const core = 'canaveral-org/canaveral';
 const source = path => fileURLToPath(new URL(`../../${path}`, import.meta.url));
 
 /// Whether a change to Canaveral can reach canaverald. The console, the SDK and
