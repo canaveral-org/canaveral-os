@@ -28,7 +28,7 @@ A runtime is an extra part of the system that a machine only gets when somebody 
 
 A release has two files for each runtime and kind of machine: `runtime-ID-ARCH.raw` and its description `runtime-ID-ARCH.json`. The image is a system extension in EROFS for exactly that release. It has files only in `/usr/lib/canaveral-runtimes/ID`, and units with the name `canaveral-runtime-ID`. At each start the machine starts `canaveral-runtime-ID.service` and then runs `check` from that folder, if they are there. The system names no runtime, so a new one does not change it. `lab/runtime.sh` makes an example.
 
-An update brings the chosen runtimes of its release, or does not happen. When one does not work, the machine goes back to the release before. A new choice that does not work is set aside, and the others stay.
+An update brings the chosen runtimes of its release, or does not happen. When a runtime that worked before does not work on a new release, the machine goes back to the release before. A runtime that never worked on this machine is only set aside, and the others stay. It stays off until somebody runs the command again.
 
 ## Tracks
 

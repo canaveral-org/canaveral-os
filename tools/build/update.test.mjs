@@ -458,3 +458,36 @@ test('disk updates stage chosen runtimes before asking sysupdate to install a bo
   assert.equal(result.installs, '20261228.1');
   assert.equal(result.restarts, false);
 });
+
+test('a machine that had runtimes stages them for an update, also when nothing is chosen any more', t => {
+  const { settings, write, list, update, read } = machine(t);
+  settings(['track=dev', 'restart=no']);
+  list('canaveral-dev_20261228.1.boot-x86-64.efi', future);
+  write('os/runtimes', '#!/bin/sh\necho "$*" >> runtime-stage\n', 0o755);
+  write('var/canaveral-os/runtimes/20261227.4/file');
+  assert.equal(update().installs, '20261228.1');
+  assert.match(read('runtime-stage'), /^--stage 20261228\.1\n/);
+});
+
+test('a release that waits for the restart is not called missing when it lacks a new choice', t => {
+  const { settings, write, list, disk, update } = machine(t);
+  settings(['track=dev', 'restart=no']);
+  list('canaveral-dev_20261228.1.boot-x86-64.efi', future);
+  disk('20261227.4', '20261228.1+3-0');
+  write('var/canaveral-os/runtimes.conf', 'marker\n');
+  write('os/runtimes', '#!/bin/sh\n[ "$1" = --prune ] || { echo "Release 20261228.1 has no runtime marker."; exit 1; }\n', 0o755);
+  const { report, says } = update();
+  assert.equal(report.state, 'restart-needed', says);
+  assert.match(report.message, /is installed and starts at the next restart\. Release 20261228\.1 has no runtime marker\./);
+});
+
+test('going back does not wait for a runtime that is being fetched', t => {
+  const { settings, write, disk, update } = machine(t);
+  settings(['track=dev', 'restart=no']);
+  disk('20261227.4', '20261226.1');
+  write('busy');
+  write('flock', '#!/bin/sh\n[ "$1" != -n ] || [ ! -e busy ]\n', 0o755);
+  write('systemctl', '#!/bin/sh\ncase "$*" in "stop "*canaveral-os-runtimes.service*) rm busy ;; esac\n', 0o755);
+  const { report, says } = update('--go-back');
+  assert.match(report.message, /Going back to release 20261226\.1/, says);
+});

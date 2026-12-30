@@ -1,6 +1,6 @@
 [Unit]
 Description=Fetch the chosen runtimes of this Canaveral OS release
-After=network-online.target boot-complete.target systemd-bless-boot.service time-sync.target
+After=network-online.target canaveral-health.service boot-complete.target systemd-bless-boot.service time-sync.target
 Wants=network-online.target
 RequiresMountsFor=/var /efi
 

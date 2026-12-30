@@ -168,10 +168,11 @@ case $action in
   # Only one at a time. The next one from the timer comes soon enough.
   '') flock -n 9 || exit 0 ;;
   --now) flock 9 ;;
-  # An update that is not complete does no harm, so it does not have to finish.
+  # An update or a runtime that is not complete does no harm, so it does not
+  # have to finish.
   --go-back)
     until flock -n 9; do
-      systemctl stop canaveral-os-update.service canaveral-os-update-now.service
+      systemctl stop canaveral-os-update.service canaveral-os-update-now.service canaveral-os-runtimes.service
       sleep 1
     done ;;
   --status) flock -n 9 || exit 0 ;;
@@ -310,9 +311,11 @@ done
 # This one makes room for the new one.
 before=$previous previous=
 status downloading "Installing release $next."
-if [ "$form" = boot ] && [ -s "$state/runtimes.conf" ]; then
-  # Before anything makes room, and long before the boot file.
-  if ! reason=$("$here/runtimes" --stage "$next"); then
+reason=
+if [ "$form" = boot ] && { [ -s "$state/runtimes.conf" ] || [ -d "$state/runtimes" ]; }; then
+  # Before anything makes room, and long before the boot file. A release that is
+  # installed already starts anyway, with the runtimes that it has.
+  if ! reason=$("$here/runtimes" --stage "$next") && [ "$installed" != "$next" ]; then
     look_around
     give_up "Release $next is not installed. $reason This machine keeps running release $running."
   fi
@@ -338,4 +341,4 @@ sync
 if [ "$form" = boot ] && [ -d "$state/runtimes" ]; then
   "$here/runtimes" --prune "$running" "$next"
 fi
-restart "Release $next is installed and starts at the next restart."
+restart "Release $next is installed and starts at the next restart.${reason:+ $reason}"
