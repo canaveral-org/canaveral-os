@@ -90,12 +90,10 @@ restart 1
 active 1 marker
 [ "$(run "stat -c %a:%U $store $store/1" | sort -u)" = 700:root ] || die "others can read the store"
 
-step "The power fails during a download, and then the clock is wrong"
+step "The power fails during a download"
 run "mkdir $store/1/set.interrupted && echo half > $store/1/set.interrupted/$(file 1 second-marker) && ln -s set.interrupted $store/1/next.new && sync" || die "cannot prepare"
-cut_power 1 -rtc base=2001-01-01T00:00:00
+cut_power 1
 active 1 marker
-clock=$(run "journalctl -q -b -o short-unix -u systemd-sysext.service | head -n 1" | sed 's/[^0-9].*//')
-[ "$clock" -lt "$began" ] || die "the clock was right"
 run "test ! -e $store/1/set.interrupted" || die "the half download stays"
 
 step "The end date counts for a download, and not at a start"
@@ -201,6 +199,14 @@ node_wait "$node" 'canaveral-health: FAIL: a chosen runtime does not work' "$reb
 booted 2 "$reboot_off"
 active 2 marker late
 [ "$(run "cat $state/data")" = intact ] || die "the data changed"
+
+step "A clock that is behind does not matter for the signature"
+# The machine remembers the time in this file, and never starts before its image.
+run "rm -f /var/lib/systemd/timesync/clock && sync" || die "cannot forget the time"
+cut_power 2 -rtc base=2001-01-01T00:00:00
+active 2 marker late
+clock=$(run "stat -c %Y /run/canaveral-os/runtimes/selected")
+[ "$clock" -lt "$began" ] || die "the clock was right: $clock, and this trial began at $began"
 
 step "The last runtime goes, without a server"
 mirror_stop
