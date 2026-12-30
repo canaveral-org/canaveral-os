@@ -56,6 +56,27 @@ cut_power() { # VERSION [QEMU OPTION...]
   node_start "$node" "$@"
   booted "$_version" 0
 }
+# Start UNIT, and cut the power or do something else once NAME has half arrived.
+half_way() { # UNIT NAME
+  echo "stall $2 50" > "$mirror/.fault"
+  run "systemctl start --no-block $1" || die "cannot start $1"
+  for _ in $(seq 300); do ! grep -q "^stall .*$2" "$mirror.log" || break; sleep 0.2; done
+  grep -q "^stall .*$2" "$mirror.log" || die "the machine never asked for $2"
+  rm "$mirror/.fault"
+  : > "$mirror.log"
+}
+sets() { run "ls -d $store/$1/set.* 2>/dev/null | wc -l"; } # how many sets there are of VERSION
+power_off() {
+  later "systemctl poweroff"
+  for _ in $(seq 120); do [ -f "$dir/qemu.pid" ] || break; sleep 1; done
+  [ ! -f "$dir/qemu.pid" ] || die "the machine does not turn off"
+  rm -f "${dir:?}"/serial.*
+}
+write_protect() { # on|off, for the data of a machine that is off
+  _at=$(sfdisk -J "$dir/disk.raw" | jq '.partitiontable | .sectorsize * (.partitions[] | select(.name == "canaveral-var") | .start)')
+  case $1 in on) _how=read-only ;; *) _how=^read-only ;; esac
+  tune2fs -O "$_how" "$dir/disk.raw?offset=$_at" >/dev/null || die "cannot change the write protection"
+}
 # Put the signed list that is now in FOLDER of the server into the set SET.
 replace_list() { # FOLDER SET
   run "cd $2 && for f in SHA256SUMS SHA256SUMS.gpg; do /usr/lib/systemd/systemd-pull raw --direct --verify=no http://10.0.2.2:$mirror_port/$1/\$f - > \$f.new && mv \$f.new \$f || exit 1; done; sync" ||
@@ -81,6 +102,8 @@ run "$fetch" || die "cannot look"
 is marker available
 is second-marker available
 expect "the description is there" "$out" '"title":"Marker marker"'
+[ "$(run "systemctl show -P After canaveral-os-runtimes.service" | grep -o canaveral-health.service)" = canaveral-health.service ] ||
+  die "a fetch does not wait for the check"
 
 step "A choice takes effect at the next start"
 choose marker
@@ -91,10 +114,24 @@ active 1 marker
 [ "$(run "stat -c %a:%U $store $store/1" | sort -u)" = 700:root ] || die "others can read the store"
 
 step "The power fails during a download"
-run "mkdir $store/1/set.interrupted && echo half > $store/1/set.interrupted/$(file 1 second-marker) && ln -s set.interrupted $store/1/next.new && sync" || die "cannot prepare"
+write_choice marker second-marker
+half_way canaveral-os-runtimes.service "$(file 1 second-marker)"
 cut_power 1
 active 1 marker
-run "test ! -e $store/1/set.interrupted" || die "the half download stays"
+# The machine tries again by itself after its check.
+run "$fetch" 180 || die "cannot fetch"
+is second-marker chosen
+[ "$(sets 1)" = 2 ] || die "the half download stays"
+choose marker
+
+step "Another check of the machine fails, and the runtimes still start"
+# As when canaverald is late. This image has none, so the check finds something
+# else that is wrong.
+run "cp /run/canaveral-os/encrypted /run/encrypted.was && echo yes > /run/canaveral-os/encrypted" || die "cannot prepare"
+run "rm $status; systemctl stop canaveral-runtime-marker.service; rm /run/marker-marker; systemctl restart canaveral-health.service" 180 || die "the check ended badly"
+expect "the check fails" "$(run "cat /run/canaveral-os/health.json")" '"state":"failed","message":"/var is not the encrypted data"'
+active 1 marker
+run "test -e /run/marker-marker && cp /run/encrypted.was /run/canaveral-os/encrypted" || die "the service of the runtime does not run"
 
 step "The end date counts for a download, and not at a start"
 sign dev "" 2020-01-01
@@ -137,11 +174,23 @@ refused bad-arch "made for something else"
 refused bad-path "outside its own folder"
 run "test ! -e /usr/bin/outside-runtime" || die "a runtime changed the system"
 
-step "A new runtime that stops the machine is set aside"
+step "A machine that cannot write does not try a new runtime"
 choose marker bad-crash
-reboot_node
-booted 1 "$reboot_off"
-[ "$(starts 1 "$reboot_off")" = 4 ] || die "expected three starts with it, and one without"
+power_off
+write_protect on
+node_start "$node"
+booted 1 0
+if run "touch $state/file"; then die "the machine can write"; fi
+active 1 marker
+refused bad-crash "cannot write to its disk"
+[ "$(starts 1 0)" = 1 ] || die "the machine started more than once"
+power_off
+write_protect off
+
+step "A new runtime that stops the machine is set aside"
+node_start "$node"
+booted 1 0
+[ "$(starts 1 0)" = 3 ] || die "expected two starts with it, and one without"
 active 1 marker
 refused bad-crash "set aside"
 
@@ -153,7 +202,7 @@ later "$fetch"
 booted 1 "$off"
 active 1 marker second-marker
 run "sha256sum -c $state/before" || die "the system changed"
-if run "grep -rq second-marker /usr/lib/canaveral-os"; then die "the system knows the runtime"; fi
+run "! grep -rq second-marker /usr/lib/canaveral-os" || die "the system knows the runtime"
 follow_by_hand dev
 
 step "An update without a chosen runtime does not start"
@@ -163,7 +212,7 @@ marker 2 bad-first --fail
 publish 2
 if try_update; then die "the machine takes a release without its runtime"; fi
 expect "the machine says why" "$(run "cat /run/canaveral-os/update.json")" 'Release 2 is not installed. Release 2 has no runtime second-marker'
-if boot_files=$(run "ls /efi/EFI/Linux") && echo "$boot_files" | grep -q canaveral_2; then die "release 2 can start"; fi
+run "test -e /efi/EFI/Linux/canaveral_1.efi && ! ls /efi/EFI/Linux | grep -q canaveral_2" || die "release 2 can start"
 
 step "A new runtime whose check fails is set aside alone"
 choose marker bad-first
@@ -176,42 +225,65 @@ active 1 marker
 refused bad-first "set aside"
 run "test ! -e $own/second-marker" || die "a runtime stays that nobody chose"
 
-step "An update brings the runtimes first, also when the power fails"
+step "The power fails while an update fetches a runtime"
+choose marker
+half_way canaveral-os-update-now.service "$(file 2 marker)"
+run "test -d $store/2 && ! ls /efi/EFI/Linux | grep -q canaveral_2" || die "the runtimes do not come first"
+cut_power 1
+active 1 marker
+[ "$(sets 2)" = 0 ] || die "the half download stays after the next start"
+# A download can also stop without a new start.
+run "mkdir -p $store/2/set.half $store/0/set.old && echo half > $store/2/set.half/$(file 2 marker)" || die "cannot write"
 update
-run "test -e $store/2/next/$(file 2 marker) && test -e $store/1/good/$(file 1 marker)" || die "the files of a release are missing"
+[ "$(sets 2)" = 1 ] || die "the half download stays"
+run "test -e $store/2/next/$(file 2 marker) && test -e $store/1/good/$(file 1 marker) && test ! -e $store/0" || die "the wrong files are there"
+
+step "While release 2 waits, somebody chooses a runtime that does not work"
+choose marker bad-first
 cut_power 2
 blessed 2
 active 2 marker
-refused bad-first "set aside"
+is bad-first failed
+expect "the machine says it" "$(run "cat /run/canaveral-os/health.json")" 'a new runtime does not work'
+
+step "Going back does not wait for a runtime, and the same choice is new there too"
+write_choice marker late
+half_way canaveral-os-runtimes.service "$(file 2 late)"
+run "systemctl start canaveral-os-go-back.service" 60 || die "going back waits, or fails"
+write_choice marker bad-first
+restart 1
+blessed 1
+active 1 marker
+is bad-first failed
 
 step "A release that breaks a runtime goes back, with a choice made meanwhile"
 marker 3 marker --fail
 marker 3 late
+marker 3 bad-first --fail
 publish 3
-choose marker
 update
-run "test ! -e $store/1" || die "the files of release 1 stay"
+run "test ! -e $store/2 && grep -qx bad-first $store/3/next/aside" || die "the files of release 2 stay, or bad-first is new again"
 choose marker late
-run "test -e $store/2/next/$(file 2 late) && test -e $store/3/next/$(file 3 late)" || die "the choice is not there for both releases"
+run "test -e $store/1/next/$(file 1 late) && test -e $store/3/next/$(file 3 late)" || die "the choice is not there for both releases"
 run "mv /efi/EFI/Linux/canaveral_3+3-0.efi /efi/EFI/Linux/canaveral_3+1-0.efi && sync" || die "release 3 is not there"
 reboot_node
 node_wait "$node" 'canaveral-health: FAIL: a chosen runtime does not work' "$reboot_off" 600 || die "release 3 did not fail"
-booted 2 "$reboot_off"
-active 2 marker late
+booted 1 "$reboot_off"
+active 1 marker late
 [ "$(run "cat $state/data")" = intact ] || die "the data changed"
 
 step "A clock that is behind does not matter for the signature"
 # The machine remembers the time in this file, and never starts before its image.
 run "rm -f /var/lib/systemd/timesync/clock && sync" || die "cannot forget the time"
-cut_power 2 -rtc base=2001-01-01T00:00:00
-active 2 marker late
+cut_power 1 -rtc base=2001-01-01T00:00:00
+active 1 marker late
 clock=$(run "stat -c %Y /run/canaveral-os/runtimes/selected")
 [ "$clock" -lt "$began" ] || die "the clock was right: $clock, and this trial began at $began"
 
 step "The last runtime goes, without a server"
 mirror_stop
 choose
-restart 2
+restart 1
 run "test ! -e $own" || die "a runtime stays"
 is marker available
 step "PASS"
