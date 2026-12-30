@@ -96,5 +96,5 @@ export function page(track, records, expires, failed) {
     '| Version | Canaveral OS | Canaveral | Debian packages |', '| -- | -- | -- | -- |',
     ...records.map(({ version, os, canaveral, debian }) => `| ${version} | ${commit(os)} | ${commit(canaveral)} | ${debian} |`), '',
     `This page keeps the newest ${kept} builds. A machine takes only what \`SHA256SUMS\` lists, and only while its signature counts, until ${expires}.`,
-    'Each build has a `build.json` with its commits and checksums. `gh attestation verify FILE --repo canaveralorg/canaveral-os` shows where a file was built.', ''].join('\n');
+    'Each build has a `build.json` with its commits and checksums. `gh attestation verify FILE --repo canaveral-org/canaveral-os` shows where a file was built.', ''].join('\n');
 }

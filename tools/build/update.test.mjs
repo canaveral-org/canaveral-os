@@ -144,7 +144,7 @@ test('a machine asks the releases of this project unless it knows another server
   settings(['track=stable']);
   list('canaveral-stable_20261227.4.boot-x86-64.efi', future);
   assert.equal(update().report.message, 'Release 20261227.4 is the newest.');
-  assert.equal(read('asked'), 'https://github.com/canaveralorg/canaveral-os/releases/download/stable-1/SHA256SUMS\n');
+  assert.equal(read('asked'), 'https://github.com/canaveral-org/canaveral-os/releases/download/stable-1/SHA256SUMS\n');
 });
 
 test('a machine refuses lists that do not count for it', t => {
