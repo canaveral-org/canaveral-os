@@ -5,9 +5,9 @@
 </picture>
 </h1>
 
-The Debian-based operating system images for [Canaveral](https://github.com/canaveral-org/canaveral). A machine keeps two releases, A and B. It installs an update beside the running one and returns to the previous one by itself when the new one does not start or fails its health check.
+The Debian-based operating system images for [Canaveral](https://github.com/canaveralhq/canaveral). A machine keeps two releases, A and B. It installs an update beside the running one and returns to the previous one by itself when the new one does not start or fails its health check.
 
-[Tracks](#tracks) · [Lab](#lab) · [Checks](#checks) · [Canaveral](https://github.com/canaveral-org/canaveral)
+[Tracks](#tracks) · [Lab](#lab) · [Checks](#checks) · [Canaveral](https://github.com/canaveralhq/canaveral)
 
 ## Lab
 
