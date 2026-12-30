@@ -8,16 +8,23 @@
 //! data stays in the table all the time, so this can start again too.
 use crate::{
     disks::{Disk, System},
-    efi, keys, names,
-    plan::{refusal, Data, Keep, New, Plan, Refusal},
+    efi,
+    identity::{is_private, Identity, ID, KEY as MACHINE_KEY},
+    names,
+    plan::{check_operator_keys, refusal, Data, Keep, New, Plan, Refusal},
 };
 use serde::Deserialize;
 use std::{
+    ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    mem::MaybeUninit,
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{chown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        },
     },
     path::{Path, PathBuf},
     process::Command,
@@ -30,6 +37,13 @@ const KEY: &str = "/run/canaveral-setup/recovery-key";
 const DEFINITIONS: &str = "/usr/lib/canaveral-setup/repart.d";
 const ENCRYPTED: &str = "/usr/lib/canaveral-setup/encrypted.d";
 const PACKS: &str = "/var/lib/canaveral-os/driver-packs";
+/// Where Canaveral OS keeps its own files, below the root of the machine.
+const STATE: &str = "var/lib/canaveral-os";
+const DRIVER_PACKS: &str = "driver-packs";
+const OPERATOR_KEYS: &str = "operator-keys";
+const CONNECTION_FILE: &str = "connection.json";
+/// What a machine that keeps its data can get again.
+const SETTINGS: [&str; 4] = [ID, MACHINE_KEY, OPERATOR_KEYS, CONNECTION_FILE];
 /// How to mount the data on a disk that can come from anywhere. The last one
 /// keeps every path on that disk.
 const FOREIGN: &str = "nosuid,nodev,noexec,nosymfollow";
@@ -51,7 +65,12 @@ impl<T: Into<String>> From<T> for Trouble {
 }
 
 pub enum Step {
-    Writing,
+    /// With what the operator recognises the machine by: its name for itself,
+    /// and the public half of its key.
+    Writing {
+        id: String,
+        key: String,
+    },
     Verifying,
     Finishing,
 }
@@ -95,7 +114,16 @@ pub fn install(
         }
     };
 
-    step(Step::Writing);
+    let state = Path::new(WORK).join(STATE);
+    let (kept, identity) = match kept {
+        // A machine that keeps its data stays the same machine.
+        Some((kept, identity)) => (Some(kept), identity),
+        None => (None, Identity::of(&state).map_err(|error| error.to_string())?),
+    };
+    for (name, content) in identity.files() {
+        private(&state.join(name), &content).map_err(|error| format!("could not prepare the files: {error}"))?;
+    }
+    step(Step::Writing { id: identity.id.clone(), key: identity.public()? });
     let table = run(repart.arg(format!("/dev/{}", disk.name)))?;
     let made: Vec<Made> =
         serde_json::from_str(&table).map_err(|_| "systemd-repart did not say which partitions it made")?;
@@ -166,6 +194,8 @@ fn chip() -> [String; 2] {
 struct Kept {
     partition: PathBuf,
     encrypted: bool,
+    /// The list of operators that passed the check, when it stays.
+    operators: Option<String>,
 }
 
 impl Kept {
@@ -173,9 +203,10 @@ impl Kept {
 
     /// Finds the key that opens the data, and tries the data with it. This only
     /// reads, so that a refusal leaves the disk as it was.
-    fn find(disk: &Disk, keep: &Keep) -> Result<Self, Trouble> {
+    fn find(disk: &Disk, keep: &Keep) -> Result<(Self, Identity), Trouble> {
         let state = disk.state.as_ref().ok_or("the disk holds no data to keep")?;
-        let kept = Self { partition: Path::new("/dev").join(&state.partition), encrypted: state.encrypted };
+        let mut kept =
+            Self { partition: Path::new("/dev").join(&state.partition), encrypted: state.encrypted, operators: None };
         if kept.encrypted {
             let mut opens = false;
             for key in &keep.recovery_keys {
@@ -197,15 +228,17 @@ impl Kept {
         let options = if kept.encrypted { "ro,noload" } else { "ro,noload,loop" };
         let tried = kept.opened(true, |device| {
             with_mounted(device, "ext4", &format!("{FOREIGN},{options}"), |state| {
-                pack_folder(state).map(drop).map_err(|error| error.to_string())
+                kept_identity(state, keep).map_err(|error| error.to_string())
             })
         });
-        tried.map(|()| kept).map_err(|error| {
+        let (identity, operators) = tried.map_err(|error| {
             Trouble::Refused(refusal(
                 "unusable_data",
                 format!("The data on this disk cannot be used: {error}. Nothing was changed."),
             ))
-        })
+        })?;
+        kept.operators = operators;
+        Ok((kept, identity))
     }
 
     /// Does something with the device that holds the file system.
@@ -224,11 +257,11 @@ impl Kept {
     /// The new system needs driver packs of its own release, and the chip of
     /// this machine needs the key, which can be another chip than before.
     fn update(&self, packs: &[String], release: &str) -> Result<(), String> {
-        let new = Path::new(WORK).join("var/lib/canaveral-os");
+        let new = Path::new(WORK).join(STATE);
         self.opened(false, |device| {
             with_mounted(device, "ext4", FOREIGN, |state| {
-                give(&new, state, packs, release)
-                    .map_err(|error| format!("could not give the machine its driver packs: {error}"))
+                give(&new, state, packs, release, self.operators.as_deref())
+                    .map_err(|error| format!("could not give the machine its driver packs and settings: {error}"))
             })
         })?;
         if self.encrypted {
@@ -244,42 +277,152 @@ impl Kept {
     }
 }
 
-/// The folder for the driver packs in the data of a machine. A disk from
-/// elsewhere can hold anything there, such as a link to the files of the medium.
-fn pack_folder(state: &Path) -> io::Result<PathBuf> {
-    let mut folder = state.to_owned();
-    for part in ["lib", "canaveral-os", "driver-packs"] {
-        folder.push(part);
-        match fs::symlink_metadata(&folder) {
-            Ok(about) if about.is_dir() => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-            Ok(_) => return Err(io::Error::other(format!("its {part} is not a folder"))),
+/// Who the machine with this data is, and its list of operators when that
+/// stays. It does without new keys for the operator, so nobody else may have
+/// been able to add a key to it.
+pub(crate) fn kept_identity(state: &Path, keep: &Keep) -> io::Result<(Identity, Option<String>)> {
+    let own = own_folder(state)?;
+    let list = own.join(OPERATOR_KEYS);
+    let mut operators = None;
+    if keep.operator_keys.is_empty() && list.exists() {
+        operators = usable_list(&list)?;
+        if operators.is_none() {
+            return Err(io::Error::other(
+                "its list of operators is damaged or others could change it, so it needs a new key for direct access",
+            ));
         }
     }
-    Ok(folder)
+    Ok((Identity::of(&own)?, operators))
 }
 
-/// Replaces the driver packs in `state` by those in `new`, and the connection
-/// if somebody set one on this machine.
-pub(crate) fn give(new: &Path, state: &Path, packs: &[String], release: &str) -> io::Result<()> {
-    let folder = pack_folder(state)?;
+/// This list, when canaverald can use it and nobody else could change it.
+fn usable_list(file: &Path) -> io::Result<Option<String>> {
+    let list = String::from_utf8_lossy(&fs::read(file)?).into_owned();
+    let keys: Vec<_> = list.lines().map(str::to_owned).collect();
+    Ok((is_private(file)? && !keys.is_empty() && check_operator_keys(&keys).is_ok()).then_some(list))
+}
+
+/// Whether not even root can change or remove this until somebody unlocks it.
+fn is_locked(path: &Path) -> io::Result<bool> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let mut about = MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the name ends with a zero, and the kernel only fills `about`.
+    let about = unsafe {
+        if libc::statx(libc::AT_FDCWD, name.as_ptr(), libc::AT_SYMLINK_NOFOLLOW, 0, about.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        about.assume_init()
+    };
+    Ok(about.stx_attributes & (libc::STATX_ATTR_IMMUTABLE | libc::STATX_ATTR_APPEND) as u64 != 0)
+}
+
+/// The folder of Canaveral OS in the data of a machine. A disk from elsewhere
+/// can hold anything there, such as a link to the files of the medium.
+pub(crate) fn own_folder(state: &Path) -> io::Result<PathBuf> {
+    let is = |path: &Path, right: fn(&fs::Metadata) -> bool, kind| match fs::symlink_metadata(path) {
+        Ok(about) if right(&about) => match is_locked(path)? {
+            true => Err(io::Error::other(format!(
+                "its {} is locked",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ))),
+            false => Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::other(format!(
+            "its {} is not a {kind}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ))),
+    };
+    let own = state.join("lib/canaveral-os");
+    let packs = own.join(DRIVER_PACKS);
+    for folder in [state, &state.join("lib"), &own, &packs] {
+        is(folder, fs::Metadata::is_dir, "folder")?;
+    }
+    for file in SETTINGS.map(|name| own.join(name)) {
+        for file in [&unfinished(&file), &file] {
+            is(file, |about| about.is_file() && about.len() < 1 << 20, "small file")?;
+        }
+    }
+    // The old driver packs have to go, and nobody knows what is in a folder.
+    for pack in inside(&packs)? {
+        is(&pack, |about| !about.is_dir(), "file")?;
+    }
+    Ok(own)
+}
+
+fn inside(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.path())).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Replaces the driver packs in `state` by those in `new`, and each setting
+/// that `new` has. `operators` is the list that passed the check.
+pub(crate) fn give(
+    new: &Path,
+    state: &Path,
+    packs: &[String],
+    release: &str,
+    operators: Option<&str>,
+) -> io::Result<()> {
+    let own = own_folder(state)?;
+    let folder = own.join(DRIVER_PACKS);
     fs::create_dir_all(&folder)?;
-    for file in names(&folder) {
-        fs::remove_file(folder.join(file))?;
+    // A disk from elsewhere can let anybody write here. These get the owner that
+    // they have on a new machine.
+    let owner = fs::metadata(new)?;
+    let owned = |path: &Path, mode| {
+        chown(path, Some(owner.uid()), Some(owner.gid()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    };
+    for folder in [state, &state.join("lib"), &own, &folder] {
+        owned(folder, 0o755)?;
+    }
+    for file in inside(&folder)? {
+        fs::remove_file(file)?;
     }
     for pack in packs {
         let file = format!("canaveral-{pack}_{release}.raw");
-        fs::copy(new.join("driver-packs").join(&file), folder.join(&file))?;
+        fs::copy(new.join(DRIVER_PACKS).join(&file), folder.join(&file))?;
     }
-    if let Ok(settings) = fs::read_to_string(new.join("connection.json")) {
-        let to = folder.with_file_name("connection.json");
-        match fs::remove_file(&to) {
+    for name in SETTINGS {
+        match fs::read_to_string(new.join(name)) {
+            Ok(content) => replace(&own.join(name), &content)?,
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => private(&to, &settings)?,
+            // The check only read the disk. After a power cut that can show an
+            // older list than now, when Linux has repaired the file system. If
+            // this one is no good, the operators of the older one keep access.
+            Err(_) if name == OPERATOR_KEYS && own.join(name).exists() && usable_list(&own.join(name))?.is_none() => {
+                match operators {
+                    Some(list) => replace(&own.join(name), list)?,
+                    None => fs::remove_file(own.join(name))?,
+                }
+            }
+            Err(_) if own.join(name).exists() => owned(&own.join(name), 0o600)?,
+            Err(_) => {}
         }
     }
     Ok(())
+}
+
+/// The name of a file until all of it is on the disk.
+fn unfinished(path: &Path) -> PathBuf {
+    path.with_extension("new")
+}
+
+/// After a power cut there is the old file or the new one, and never none.
+fn replace(path: &Path, content: &str) -> io::Result<()> {
+    let new = unfinished(path);
+    match fs::remove_file(&new) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    private(&new, content)?;
+    File::open(&new)?.sync_all()?;
+    fs::rename(&new, path)
 }
 
 fn write_key(key: &str) -> Result<(), String> {
@@ -318,19 +461,26 @@ fn prepare(plan: &Plan, packs: &[String]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("the medium has no boot file for its release"))?;
     fs::copy(Path::new("/efi/EFI/Linux").join(&file), images.join(&file))?;
 
-    let state = work.join("var/lib/canaveral-os");
-    let folder = state.join("driver-packs");
+    let state = work.join(STATE);
+    let folder = state.join(DRIVER_PACKS);
     fs::create_dir_all(&folder)?;
     for pack in packs {
         let file = format!("canaveral-{pack}_{release}.raw");
         fs::copy(Path::new(PACKS).join(&file), folder.join(&file))?;
     }
-    if let Data::New(new) = &plan.data {
-        start_with(new, &state)?;
+    let operator_keys = match &plan.data {
+        Data::New(new) => {
+            start_with(new, &state)?;
+            &new.operator_keys
+        }
+        Data::Keep(keep) => &keep.operator_keys,
+    };
+    if !operator_keys.is_empty() {
+        private(&state.join(OPERATOR_KEYS), &format!("{}\n", operator_keys.join("\n")))?;
     }
     match fs::read_to_string(CONNECTION) {
         // The machine needs it again to reach its cluster.
-        Ok(connection) => private(&state.join("connection.json"), &connection)?,
+        Ok(connection) => private(&state.join(CONNECTION_FILE), &connection)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -338,13 +488,9 @@ fn prepare(plan: &Plan, packs: &[String]) -> io::Result<()> {
 }
 
 fn start_with(new: &New, state: &Path) -> io::Result<()> {
-    private(&state.join("machine-id"), &format!("{}\n", keys::hex(&keys::random::<16>())))?;
     private(&state.join("name"), &format!("{}\n", new.name))?;
     if let Some(track) = new.track {
         private(&state.join("update.conf"), &format!("track={}\n", track.name()))?;
-    }
-    if !new.operator_keys.is_empty() {
-        private(&state.join("operator-keys"), &format!("{}\n", new.operator_keys.join("\n")))?;
     }
     if let Some(code) = &new.join {
         let join = state.join("join");
