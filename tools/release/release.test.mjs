@@ -119,12 +119,19 @@ test('a version is the date, the number and the attempt of a run', () => {
 
 test('a page says how to verify a build from before the organisation was renamed, while it lists one', () => {
   const now = { version: '20261231.2.1', ...about };
-  const [between, before] = ['canaveral-org', 'canaveralorg'].map((owner, index) => ({ version: `20261230.${2 - index}.1`, ...about, os: { ...about.os, repository: `${owner}/canaveral-os` } }));
+  const [between, before] = ['canaveral-org', 'canaveralorg'].map((owner, index) => ({ version: `20261230.${2 - index}.1`, ...about,
+    os: { ...about.os, repository: `${owner}/canaveral-os` }, canaveral: { ...about.canaveral, repository: `${owner}/canaveral` } }));
   const text = records => page('dev', records, '2027-01-30');
-  for (const records of [[now], [now, between, before]]) assert.match(text(records), /gh attestation verify FILE --repo canaveralhq\/canaveral-os`/);
-  assert.match(text([now, before]), /retry with `--repo canaveralorg\/canaveral-os`/);
-  assert.match(text([now, between]), /retry with `--repo canaveral-org\/canaveral-os`\./);
-  assert.match(text([now, between, before]), /retry with `--repo canaveral-org\/canaveral-os` or `--repo canaveralorg\/canaveral-os`\./);
+  for (const records of [[now], [between], [before], [now, between, before]]) {
+    assert.match(text(records), /gh attestation verify FILE --repo canaveralhq\/canaveral-os`/);
+    // Commits are linked under the name of today, whatever the record says.
+    assert.equal(text(records).split('](https://github.com/canaveralhq/').length - 1, 2 * records.length);
+    assert.doesNotMatch(text(records), /github\.com\/canaveral-?org/);
+  }
+  // A record can name one former owner while the other signed the build.
+  for (const records of [[between], [before], [now, before]]) {
+    assert.match(text(records), /retry with `--repo canaveral-org\/canaveral-os` or `--repo canaveralorg\/canaveral-os`\./);
+  }
   assert.doesNotMatch(text([now]), /canaveral-?org/);
 });
 

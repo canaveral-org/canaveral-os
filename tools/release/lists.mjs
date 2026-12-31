@@ -88,18 +88,20 @@ export const listLines = (track, releases) => [...releases].flatMap(([version, f
 
 const words = { dev: 'Every change, minutes after it was merged.', nightly: 'Once a night, the newest dev build that passed the long trials.',
   stable: 'A nightly build that the owner approved.' };
-const commit = ({ repository, commit: id }) => `[\`${id.slice(0, 9)}\`](https://github.com/${repository}/commit/${id})`;
 // The names the organisation had until 30 December 2026, newest first. An
-// attestation keeps the name that its build ran under.
-const renamed = ['canaveral-org/canaveral-os', 'canaveralorg/canaveral-os'];
+// attestation keeps the name that its build ran under. The record of a build can
+// hold another of these names, so it does not say which one to verify with.
+const formerOwners = ['canaveral-org', 'canaveralorg'];
+const isFormer = repository => formerOwners.includes(repository.split('/')[0]);
+const commit = ({ repository, commit: id }) =>
+  `[\`${id.slice(0, 9)}\`](https://github.com/${isFormer(repository) ? repository.replace(/^[^/]+/, 'canaveralhq') : repository}/commit/${id})`;
 /// The text of a track's page. `failed` says which build did not get here.
 export function page(track, records, expires, failed) {
-  const former = renamed.filter(name => records.some(({ os }) => os.repository === name));
   return [`${words[track]} The same files move from dev to nightly to stable, so a version always means the same files.`, '',
     ...failed ? [`> [!WARNING]`, `> ${failed}`, ''] : [],
     '| Version | Canaveral OS | Canaveral | Debian packages |', '| -- | -- | -- | -- |',
     ...records.map(({ version, os, canaveral, debian }) => `| ${version} | ${commit(os)} | ${commit(canaveral)} | ${debian} |`), '',
     `This page keeps the newest ${kept} builds. A machine takes only what \`SHA256SUMS\` lists, and only while its signature counts, until ${expires}.`,
     'Each build has a `build.json` with its commits and checksums. `gh attestation verify FILE --repo canaveralhq/canaveral-os` shows where a file was built.',
-    ...former.length ? [`If verification fails for a build from around or before a renaming of the organisation, retry with ${former.map(name => `\`--repo ${name}\``).join(' or ')}.`] : [], ''].join('\n');
+    ...records.some(({ os }) => isFormer(os.repository)) ? [`If verification fails for a build from around or before a renaming of the organisation, retry with ${formerOwners.map(owner => `\`--repo ${owner}/canaveral-os\``).join(' or ')}.`] : [], ''].join('\n');
 }
